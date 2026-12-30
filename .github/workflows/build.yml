@@ -2,8 +2,12 @@ name: Compilar PKG
 on:
   push:
     branches: [main]
-    tags: ['v*']
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Versión del Release'
+        required: true
+        default: 'v0.2.0'
 permissions:
   contents: write
 jobs:
@@ -38,10 +42,14 @@ jobs:
           path: "*.pkg"
           if-no-files-found: error
       - name: Publicar Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: >
-          gh release create "$GITHUB_REF_NAME" *.pkg --verify-tag --latest
-          --title "Music Studio PS4 $GITHUB_REF_NAME (diagnóstico)"
-          --notes-file NOTAS.md
+          TAG: ${{ inputs.version }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" *.pkg --clobber
+          else
+            gh release create "$TAG" *.pkg --target "$GITHUB_SHA" --latest \
+              --title "Music Studio PS4 $TAG (diagnóstico)" --notes-file NOTAS.md
+          fi
