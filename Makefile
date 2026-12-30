@@ -7,9 +7,11 @@ LIBS       := -lc -lkernel -lc++ -lSceUserService -lSceVideoOut -lSceAudioOut -l
               -lScePad -lSceSysmodule -lSceMouse -lSceKeyboard
 MODULES    := $(wildcard sce_module/*.prx)
 
+CXX       := clang++
+LLD       := ld.lld
 TOOLCHAIN := $(OO_PS4_TOOLCHAIN)
 TOOLS     := $(TOOLCHAIN)/bin/linux
-CXXFLAGS  := --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -O2 -std=c++17 -Wall -c \
+CXXFLAGS  := --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -O2 -std=gnu++17 -Wall -c \
              -isysroot $(TOOLCHAIN) -isystem $(TOOLCHAIN)/include -isystem $(TOOLCHAIN)/include/c++/v1 -Isrc
 LDFLAGS   := -m elf_x86_64 -pie --script $(TOOLCHAIN)/link.x --eh-frame-hdr -L$(TOOLCHAIN)/lib $(LIBS) $(TOOLCHAIN)/lib/crt1.o
 
@@ -17,10 +19,10 @@ all: $(CONTENT_ID).pkg
 
 build/main.o: src/main.cpp src/core.h src/ps4_extra.h src/font_data.h
 	mkdir -p build
-	clang++ $(CXXFLAGS) -o $@ $<
+	$(CXX) $(CXXFLAGS) -o $@ $<
 
 eboot.bin: build/main.o
-	ld.lld $< -o build/app.elf $(LDFLAGS)
+	$(LLD) $< -o build/app.elf $(LDFLAGS)
 	$(TOOLS)/create-fself -in=build/app.elf -out=build/app.oelf --eboot eboot.bin --paid 0x3800000000000011
 
 sce_sys/param.sfo: Makefile

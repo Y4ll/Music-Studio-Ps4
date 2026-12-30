@@ -133,7 +133,7 @@ static bool videoInit() {
     if (sceKernelMapDirectMemory(&mem, one * 2, 0x33, 0, off, align) < 0) return false;
     gFb[0] = (uint32_t*)mem; gFb[1] = (uint32_t*)((char*)mem + one);
     OrbisVideoOutBufferAttribute attr;
-    sceVideoOutSetBufferAttribute(&attr, 0x80000000, ORBIS_VIDEO_OUT_TILING_MODE_LINEAR, 0, W, H, W);
+    sceVideoOutSetBufferAttribute(&attr, 0x80000000, 1 /* lineal */, 0, W, H, W);
     void* list[2] = {gFb[0], gFb[1]};
     if (sceVideoOutRegisterBuffers(gVideo, 0, list, 2, &attr) < 0) return false;
     sceVideoOutSetFlipRate(gVideo, 0);
@@ -199,7 +199,11 @@ static void draw(Canvas& c, const OrbisPadData& pad, const char* sys, int frame)
     snprintf(s, sizeof s, "Stick I %3d,%3d   Stick D %3d,%3d", pad.leftStick.x, pad.leftStick.y, pad.rightStick.x, pad.rightStick.y);
     c.text(1000, 236, s, FG);
     snprintf(s, sizeof s, "L2 %3d   R2 %3d", pad.analogButtons.l2, pad.analogButtons.r2); c.text(1000, 272, s, FG);
-    if (pad.touch.fingers) snprintf(s, sizeof s, "Táctil: %u dedo(s) en %u,%u", pad.touch.fingers, pad.touch.touch[0].x, pad.touch.touch[0].y);
+    // Copia a una estructura propia: las cabeceras del SDK declaran este campo de formas distintas.
+    struct { uint8_t fingers, pad1[7]; struct { uint16_t x, y; uint8_t id, pad[3]; } t[2]; } tp;
+    static_assert(sizeof tp == sizeof pad.touch, "tactil");
+    memcpy(&tp, &pad.touch, sizeof tp);
+    if (tp.fingers) snprintf(s, sizeof s, "Táctil: %u dedo(s) en %u,%u", tp.fingers, tp.t[0].x, tp.t[0].y);
     else snprintf(s, sizeof s, "Táctil: sin contacto");
     c.text(1000, 308, s, FG);
     if (gMouseState) snprintf(s, sizeof s, "Ratón: %d,%d  botones %u  rueda %d", gMx, gMy, gMouseButtons, gWheel);

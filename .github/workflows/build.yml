@@ -7,10 +7,25 @@ jobs:
       - uses: actions/checkout@v4
       - name: Pruebas del núcleo
         run: make test && rm -rf build
-      - name: Compilar con OpenOrbis
+      - name: Descargar el SDK OpenOrbis (última versión publicada)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/dl" "$RUNNER_TEMP/sdk"
+          gh release view -R OpenOrbis/OpenOrbis-PS4-Toolchain --json tagName,assets -q '.tagName, .assets[].name'
+          gh release download -R OpenOrbis/OpenOrbis-PS4-Toolchain -p '*.tar.gz' -D "$RUNNER_TEMP/dl"
+          tar -xzf "$(ls "$RUNNER_TEMP"/dl/*.tar.gz | head -1)" -C "$RUNNER_TEMP/sdk"
+          link=$(find "$RUNNER_TEMP/sdk" -name link.x | head -1)
+          test -n "$link"
+          echo "SDK=$(dirname "$link")" >> "$GITHUB_ENV"
+      - name: Compilar y empaquetar
+        # Ubuntu 20.04 porque las herramientas de empaquetado necesitan libssl 1.1.
         run: >
-          docker run --rm -u 0 -e DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
-          -v "$PWD":/workspace -w /workspace openorbisofficial/toolchain:latest make
+          docker run --rm -v "$PWD":/workspace -v "$SDK":/sdk -w /workspace
+          -e OO_PS4_TOOLCHAIN=/sdk -e DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
+          ubuntu:20.04 bash -ec "apt-get update -qq &&
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends make clang-12 lld-12 libssl1.1 libicu66 >/dev/null &&
+          chmod +x /sdk/bin/linux/* && make CXX=clang++-12 LLD=ld.lld-12"
       - uses: actions/upload-artifact@v4
         with:
           name: MusicStudioPS4-pkg
