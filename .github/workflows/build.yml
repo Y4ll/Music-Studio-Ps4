@@ -1,0 +1,18 @@
+name: Compilar PKG
+on: [push, workflow_dispatch]
+jobs:
+  pkg:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pruebas del núcleo
+        run: make test && rm -rf build
+      - name: Compilar con OpenOrbis
+        run: >
+          docker run --rm -u 0 -e DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
+          -v "$PWD":/workspace -w /workspace openorbisofficial/toolchain:latest make
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MusicStudioPS4-pkg
+          path: "*.pkg"
+          if-no-files-found: error
