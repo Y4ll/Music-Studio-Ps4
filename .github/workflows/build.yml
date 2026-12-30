@@ -1,5 +1,11 @@
 name: Compilar PKG
-on: [push, workflow_dispatch]
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   pkg:
     runs-on: ubuntu-latest
@@ -31,3 +37,11 @@ jobs:
           name: MusicStudioPS4-pkg
           path: "*.pkg"
           if-no-files-found: error
+      - name: Publicar Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" *.pkg --verify-tag --latest
+          --title "Music Studio PS4 $GITHUB_REF_NAME (diagnóstico)"
+          --notes-file NOTAS.md
