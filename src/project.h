@@ -5,9 +5,16 @@
 #include <string.h>
 #include <sys/stat.h>
 #include "input.h"
+#include "engine.h"
 
 #define NAME_MAX_LEN 24
-struct Project { char name[NAME_MAX_LEN + 1]; int bpm, tonic, scale, bars; };
+#define PATTERNS 4
+#define JSON_MAX 8192
+struct Pattern { int len; uint8_t step[DRUMS][STEPS]; }; // 0 vacío, 1 golpe, 2 acento
+struct Project {
+    char name[NAME_MAX_LEN + 1]; int bpm, tonic, scale, bars;
+    int swing, kit, pat; uint8_t vol[DRUMS], mute[DRUMS]; int8_t pan[DRUMS]; Pattern pt[PATTERNS];
+};
 struct Settings { int lang = 0, volume = 8, sensitivity = 5, theme = 0; };
 
 static const char* kNotes[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
@@ -17,7 +24,10 @@ static const char* kScales[2][5] = {{"Mayor", "Menor", "Cromática", "Menor arm�
 inline int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 inline Project makeProject(const char* name, int bpm, int tonic, int scale, int bars) {
     Project p; memset(&p, 0, sizeof p); snprintf(p.name, sizeof p.name, "%s", name);
-    p.bpm = bpm; p.tonic = tonic; p.scale = scale; p.bars = bars; return p;
+    p.bpm = bpm; p.tonic = tonic; p.scale = scale; p.bars = bars;
+    for (int d = 0; d < DRUMS; d++) p.vol[d] = 8;
+    for (int i = 0; i < PATTERNS; i++) p.pt[i].len = 16;
+    return p;
 }
 inline int durationSeconds(const Project& p) { return p.bars * 4 * 60 / p.bpm; }
 
@@ -53,18 +63,46 @@ inline int jsonInt(const char* j, const char* key, int def, int lo, int hi) {
     const char* p = jsonFind(j, key); return p ? clampi(atoi(p), lo, hi) : def;
 }
 
+// Formato versión 2: añade batería. Los proyectos de la versión 1 se siguen abriendo.
 inline void projectToJson(const Project& p, char* out, size_t cap) {
-    snprintf(out, cap, "{\"format\":\"musicstudio-project\",\"version\":1,\"name\":\"%s\",\"bpm\":%d,\"tonic\":%d,\"scale\":%d,\"bars\":%d}\n",
-             p.name, p.bpm, p.tonic, p.scale, p.bars);
+    size_t n = snprintf(out, cap, "{\"format\":\"musicstudio-project\",\"version\":2,\"name\":\"%s\",\"bpm\":%d,\"tonic\":%d,\"scale\":%d,\"bars\":%d,\"swing\":%d,\"kit\":%d,\"pat\":%d",
+                        p.name, p.bpm, p.tonic, p.scale, p.bars, p.swing, p.kit, p.pat);
+    for (int d = 0; d < DRUMS; d++)
+        n += snprintf(out + n, cap - n, ",\"vol%d\":%d,\"pan%d\":%d,\"mute%d\":%d", d, p.vol[d], d, p.pan[d], d, p.mute[d]);
+    for (int i = 0; i < PATTERNS; i++) {
+        n += snprintf(out + n, cap - n, ",\"len%d\":%d", i, p.pt[i].len);
+        for (int d = 0; d < DRUMS; d++) {
+            char row[STEPS + 1]; for (int k = 0; k < STEPS; k++) row[k] = (char)('0' + p.pt[i].step[d][k]); row[STEPS] = 0;
+            n += snprintf(out + n, cap - n, ",\"s%d_%d\":\"%s\"", i, d, row);
+        }
+    }
+    snprintf(out + n, cap - n, "}\n");
 }
 inline bool projectFromJson(const char* j, Project* out) {
-    if (!strstr(j, "\"musicstudio-project\"") || jsonInt(j, "version", 0, 0, 99) != 1) return false;
+    int ver = jsonInt(j, "version", 0, 0, 99);
+    if (!strstr(j, "\"musicstudio-project\"") || ver < 1 || ver > 2) return false;
     const char* n = jsonFind(j, "name"); if (!n || *n != '"') return false;
     const char* end = strchr(n + 1, '"'); if (!end || end - n - 1 > NAME_MAX_LEN) return false;
-    Project p; memset(&p, 0, sizeof p); memcpy(p.name, n + 1, end - n - 1);
-    if (!validName(p.name)) return false;
-    p.bpm = jsonInt(j, "bpm", 120, 40, 240); p.tonic = jsonInt(j, "tonic", 0, 0, 11);
-    p.scale = jsonInt(j, "scale", 0, 0, 4); p.bars = jsonInt(j, "bars", 16, 1, 512);
+    char name[NAME_MAX_LEN + 1] = {0}; memcpy(name, n + 1, end - n - 1);
+    if (!validName(name)) return false;
+    Project p = makeProject(name, jsonInt(j, "bpm", 120, 40, 240), jsonInt(j, "tonic", 0, 0, 11),
+                            jsonInt(j, "scale", 0, 0, 4), jsonInt(j, "bars", 16, 1, 512));
+    p.swing = jsonInt(j, "swing", 0, 0, 60); p.kit = jsonInt(j, "kit", 0, 0, KITS - 1); p.pat = jsonInt(j, "pat", 0, 0, PATTERNS - 1);
+    char key[16];
+    for (int d = 0; d < DRUMS; d++) {
+        snprintf(key, sizeof key, "vol%d", d); p.vol[d] = (uint8_t)jsonInt(j, key, 8, 0, 10);
+        snprintf(key, sizeof key, "pan%d", d); p.pan[d] = (int8_t)jsonInt(j, key, 0, -10, 10);
+        snprintf(key, sizeof key, "mute%d", d); p.mute[d] = (uint8_t)jsonInt(j, key, 0, 0, 1);
+    }
+    for (int i = 0; i < PATTERNS; i++) {
+        snprintf(key, sizeof key, "len%d", i); int len = jsonInt(j, key, 16, 16, 64);
+        p.pt[i].len = len >= 64 ? 64 : len >= 32 ? 32 : 16;
+        for (int d = 0; d < DRUMS; d++) {
+            snprintf(key, sizeof key, "s%d_%d", i, d); const char* r = jsonFind(j, key);
+            if (!r || *r != '"') continue;
+            for (int k = 0; k < STEPS && r[k + 1] >= '0' && r[k + 1] <= '2'; k++) p.pt[i].step[d][k] = (uint8_t)(r[k + 1] - '0');
+        }
+    }
     *out = p; return true;
 }
 
@@ -100,7 +138,7 @@ struct Storage {
         if (!validName(pr.name)) return false;
         int at = find(pr.name);
         if (at < 0 && count == MAX_PROJECTS) return false;
-        char p[300], json[300];
+        char p[300]; static char json[JSON_MAX];
         projectPath(p, sizeof p, pr.name, false); mkdir(p, 0777);
         projectPath(p, sizeof p, pr.name, true); projectToJson(pr, json, sizeof json);
         if (!writeFileSafe(p, json)) return false;
@@ -110,7 +148,7 @@ struct Storage {
         return saveIndex();
     }
     bool load(const char* name, Project* out) const {
-        char p[300], json[600]; projectPath(p, sizeof p, name, true);
+        char p[300]; static char json[JSON_MAX]; projectPath(p, sizeof p, name, true);
         return readFile(p, json, sizeof json) && projectFromJson(json, out);
     }
     bool erase(int i) {
@@ -120,8 +158,8 @@ struct Storage {
         for (; i < count - 1; i++) memcpy(names[i], names[i + 1], sizeof names[0]);
         count--; return saveIndex();
     }
-    bool saveRecovery(const Project& pr) const { char p[300], j[300]; path(p, sizeof p, "recovery.json"); projectToJson(pr, j, sizeof j); return writeFileSafe(p, j); }
-    bool loadRecovery(Project* out) const { char p[300], j[600]; path(p, sizeof p, "recovery.json"); return readFile(p, j, sizeof j) && projectFromJson(j, out); }
+    bool saveRecovery(const Project& pr) const { char p[300]; static char j[JSON_MAX]; path(p, sizeof p, "recovery.json"); projectToJson(pr, j, sizeof j); return writeFileSafe(p, j); }
+    bool loadRecovery(Project* out) const { char p[300]; static char j[JSON_MAX]; path(p, sizeof p, "recovery.json"); return readFile(p, j, sizeof j) && projectFromJson(j, out); }
     void clearRecovery() const { char p[300]; path(p, sizeof p, "recovery.json"); remove(p); }
 
     bool saveSettings(const Settings& s, const Binding* b) const {

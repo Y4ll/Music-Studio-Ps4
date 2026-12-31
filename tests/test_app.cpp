@@ -83,6 +83,50 @@ int main() {
 
     // Archivos dañados y nombres peligrosos.
     Project p; assert(!projectFromJson("{}", &p)); assert(!validName("../x")); assert(!validName(" a"));
-    app.cfg.lang = 0; app.activate(13); app.go(S_HOME); app.toastT = 0; shot("build/inicio2.ppm");
+    // Beat Maker: poner, acentuar y borrar pasos; deshacer.
+    app.activate(13); assert(!app.aPlaying);
+    app.cfg.lang = 0; app.create(0); key(40); app.go(S_BEAT);
+    focusId(800); pad(PAD_CROSS); assert(app.pattern().step[0][0] == 1);
+    pad(PAD_CROSS); assert(app.pattern().step[0][0] == 2);
+    pad(PAD_SQUARE); assert(app.pattern().step[0][0] == 0);
+    key(29, 1); assert(app.pattern().step[0][0] == 2);
+    pad(PAD_RIGHT); assert(app.wg[app.focus].id == 801);
+    pad(PAD_DOWN); assert(app.wg[app.focus].id == 817 && app.track == 1);
+    moveTo(400, 320); click(); assert(app.pattern().step[0][0] == 0); click(); assert(app.pattern().step[0][0] == 1);
+    focusId(702); pad(PAD_R2); assert(app.pattern().len == 32);
+    pad(PAD_R1); assert(app.gridPage == 1);
+    focusId(800); pad(PAD_CROSS); assert(app.pattern().step[0][16] == 1);
+    pad(PAD_L1); assert(app.gridPage == 0);
+
+    // Secuenciador: a 120 BPM un paso son 6000 muestras; suena y avanza.
+    app.proj.bpm = 120; app.syncAudio(); pad(PAD_R3); assert(app.aPlaying == 2);
+    static int16_t m[2 * 6000 * 5]; memset(m, 0, sizeof m); app.audio(m, 6000 * 4 + 100);
+    assert(app.engine.position / 1000 == 4 && peakOf(m, 2000) > 3000);
+
+    // Pads y grabación: el golpe queda en el paso más cercano y no suena dos veces.
+    pad(PAD_TRIANGLE); assert(app.screen == S_PADS);
+    pad(PAD_R1); assert(app.recording);
+    pad(PAD_DOWN); assert(app.pattern().step[1][4] == 1);
+    shot("build/pads.ppm");
+    memset(m, 0, sizeof m); app.audio(m, 2000);
+    key(22); assert(app.pattern().step[1][4] == 1);
+    key(41); assert(app.screen == S_BEAT && !app.recording);
+    pad(PAD_R3); assert(!app.aPlaying);
+    shot("build/beat.ppm");
+
+    // Silencio total con la pista silenciada, y sin recorte con todo sonando a la vez.
+    { static Engine en; EngineState st; for (int d = 0; d < DRUMS; d++) { st.vol[d] = 10; st.mute[d] = 1; st.step[d][0] = 2; }
+      en.publish(st); memset(m, 0, sizeof m); en.render(m, 6000, true, 1); assert(peakOf(m, 12000) == 0);
+      for (int d = 0; d < DRUMS; d++) st.mute[d] = 0;
+      en.publish(st); en.render(m, 1, false, 1); memset(m, 0, sizeof m); en.render(m, 6000, true, 1);
+      int pk = peakOf(m, 12000); assert(pk > 20000 && pk <= 32767); }
+
+    // Guardado versión 2 y apertura de un proyecto de la versión 1.
+    { static char js[JSON_MAX]; Project a1 = app.proj, a2; a1.pan[2] = -7; a1.pt[3].len = 64; a1.pt[3].step[7][63] = 2;
+      projectToJson(a1, js, sizeof js); assert(projectFromJson(js, &a2) && !memcmp(&a1.pt, &a2.pt, sizeof a1.pt) && a2.pan[2] == -7);
+      assert(projectFromJson("{\"format\":\"musicstudio-project\",\"version\":1,\"name\":\"Viejo\",\"bpm\":90}", &a2) && a2.bpm == 90 && a2.pt[0].len == 16 && a2.vol[0] == 8); }
+    app.create(1); key(40); app.go(S_BEAT); app.toastT = 0; shot("build/beat_trap.ppm");
+
+    app.cfg.lang = 0; app.go(S_HOME); app.toastT = 0; shot("build/inicio2.ppm");
     puts("Pruebas de la interfaz: OK");
 }

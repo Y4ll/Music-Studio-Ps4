@@ -1,6 +1,6 @@
 # Music Studio PS4
 
-Estudio musical homebrew para PS4 (OpenOrbis). En desarrollo por fases; estamos en la **Fase 3**.
+Estudio musical homebrew para PS4 (OpenOrbis). En desarrollo por fases; estamos en la **Fase 5** (motor de audio y Beat Maker).
 
 ## Compilar
 Cada push a `main` genera el PKG en **Actions > Compilar PKG**.
@@ -19,6 +19,11 @@ Para publicar un Release: **Run workflow** e indica la versión.
 | Guardar | mantener OPTIONS | Ctrl+S | botón |
 | Deshacer / rehacer | — (asignable) | Ctrl+Z / Ctrl+Y | — |
 | Menú | OPTIONS | M | — |
+
+### Beat Maker
+X / Enter / clic alterna golpe, acento y vacío. Cuadrado / Supr / clic derecho borra (sobre el nombre de una pista, la silencia).
+L1/R1 cambian de página de pasos. Triángulo / T abre los pads: cruceta y botones (o A S D F J K L Ñ, o 1-8) tocan;
+R1 / R graba, R3 / Espacio reproduce, L1 / Esc sale.
 
 ## Datos
 Todo se guarda en `/data/musicstudio/`. Cada proyecto es `projects/<nombre>.msproj/project.json`

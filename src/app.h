@@ -4,8 +4,9 @@
 #include "core.h"
 #include "project.h"
 
-enum Screen { S_HOME, S_PROJECT, S_SETTINGS, S_OPEN, S_TEMPLATES, S_CONTROLS, S_NAME, S_CONFIRM };
-struct Widget { int x, y, w, h, id, group; bool enabled, adjust; char label[64], value[64]; };
+enum Screen { S_HOME, S_PROJECT, S_SETTINGS, S_OPEN, S_TEMPLATES, S_CONTROLS, S_NAME, S_CONFIRM, S_BEAT, S_PADS };
+struct Widget { int x, y, w, h, id, group; bool enabled; int adjust; // 1: flechas y L2/R2; 2: solo L2/R2, clic y rueda
+    char label[64], value[64]; };
 struct Template { const char* es; const char* en; int bpm, tonic, scale, bars; };
 static const Template kTemplates[] = {{"Vacío", "Empty", 120, 0, 0, 16}, {"Trap", "Trap", 140, 6, 1, 32},
     {"Drill", "Drill", 142, 1, 1, 32}, {"Reggaetón", "Reggaeton", 95, 9, 1, 32}, {"R&B", "R&B", 80, 3, 0, 24}, {"Pop", "Pop", 110, 7, 0, 32}};
@@ -15,7 +16,8 @@ struct App {
     Storage store; Settings cfg; Input input; Project proj;
     Project undo[32], redo[32]; int nUndo = 0, nRedo = 0;
     Screen screen = S_HOME, back = S_HOME;
-    Widget wg[96]; int nw = 0, focus = 0;
+    Widget wg[200]; int nw = 0, focus = 0;
+    Engine engine; int track = 0, gridPage = 0; bool recording = false, recPushed = false; float flash[DRUMS] = {0};
     bool dirty = false, hasRecovery = false;
     int page = 0, confirmKind = 0, confirmArg = 0, pending = -1, capture = -1;
     char edit[NAME_MAX_LEN + 1] = {0};
@@ -34,13 +36,22 @@ struct App {
         proj = makeProject("Proyecto 1", 120, 0, 0, 16);
         if (store.count) store.load(store.names[0], &proj);
         Project r; hasRecovery = store.loadRecovery(&r);
+        buildKits();
         input.sensitivity = cfg.sensitivity; input.device = 1; input.pointerAge = 0; syncAudio(); build();
     }
-    void syncAudio() { __atomic_store_n(&aBpm, proj.bpm, __ATOMIC_RELAXED); __atomic_store_n(&aVolume, cfg.volume, __ATOMIC_RELAXED); }
+    void syncAudio() {
+        EngineState s; const Pattern& pt = proj.pt[proj.pat];
+        s.bpm = proj.bpm; s.swing = proj.swing; s.kit = proj.kit; s.tonic = proj.tonic; s.len = pt.len;
+        memcpy(s.step, pt.step, sizeof s.step); memcpy(s.vol, proj.vol, sizeof s.vol);
+        memcpy(s.mute, proj.mute, sizeof s.mute); memcpy(s.pan, proj.pan, sizeof s.pan);
+        engine.publish(s);
+        __atomic_store_n(&aBpm, proj.bpm, __ATOMIC_RELAXED); __atomic_store_n(&aVolume, cfg.volume, __ATOMIC_RELAXED);
+    }
 
     // Metrónomo a 48 kHz estéreo; el primer pulso del compás es más agudo.
     void audio(int16_t* out, int frames) {
-        bool on = __atomic_load_n(&aPlaying, __ATOMIC_ACQUIRE);
+        int mode = __atomic_load_n(&aPlaying, __ATOMIC_ACQUIRE); // 0 parado, 1 metrónomo, 2 patrón
+        bool on = mode == 1;
         int bpm = __atomic_load_n(&aBpm, __ATOMIC_RELAXED), vol = __atomic_load_n(&aVolume, __ATOMIC_RELAXED);
         if (!on) { aPos = 0; aEnv = 0; __atomic_store_n(&aBeat, 0, __ATOMIC_RELAXED); }
         for (int i = 0; i < frames; i++) {
@@ -58,6 +69,8 @@ struct App {
             aEnv *= 0.998f;
             out[i * 2] = out[i * 2 + 1] = s;
         }
+        engine.render(out, frames, mode == 2, vol / 10.0f * 0.8f);
+        if (mode == 2) __atomic_store_n(&aBeat, __atomic_load_n(&engine.position, __ATOMIC_RELAXED) / 4000 + 1, __ATOMIC_RELAXED);
     }
 
     void say(const char* es, const char* en) { snprintf(toast, sizeof toast, "%s", tr(es, en)); toastT = 3; }
@@ -90,10 +103,25 @@ struct App {
         snprintf(edit, sizeof edit, "%s", proj.name); editFresh = true; go(S_NAME);
         for (int i = 0; i < nw; i++) if (wg[i].id == 402) focus = i;
     }
+    // Ritmo inicial de cada plantilla ('x' golpe, 'X' acento).
+    static void fillBeat(Project& p, int t) {
+        static const char* beats[6][DRUMS] = {
+            {0},
+            {"X......x..X.....", "", "........X.......", "x.x.x.x.x.x.xxxx", "", "", "", "X......x..X....."},
+            {"X.........x..x..", "........X......X", "", "x..x..x.x..x..x.", "", "", "..x.......x.....", "X.........x..x.."},
+            {"X...X...X...X...", "...X..X....X..X.", "", "x.x.x.x.x.x.x.x.", "", "", "", ""},
+            {"X......x..x.....", "", "....X.......X...", "x.x.x.x.x.x.x.x.", "", "", "", "X......x..x....."},
+            {"X.......X.x.....", "....X.......X...", "", "x.x.x.x.x.x.x.x.", "..............x.", "", "", ""}};
+        static const int kit[6] = {0, 0, 1, 2, 0, 3}, swing[6] = {0, 0, 0, 0, 20, 0};
+        p.kit = kit[t]; p.swing = swing[t];
+        for (int d = 0; d < DRUMS; d++) for (int i = 0; beats[t][d] && beats[t][d][i]; i++)
+            p.pt[0].step[d][i] = beats[t][d][i] == 'X' ? 2 : beats[t][d][i] == 'x' ? 1 : 0;
+    }
     void create(int t) {
         char n[NAME_MAX_LEN + 1]; freeName(n, sizeof n);
         const Template& k = kTemplates[t];
-        setProject(makeProject(n, k.bpm, k.tonic, k.scale, k.bars), true);
+        Project p = makeProject(n, k.bpm, k.tonic, k.scale, k.bars); fillBeat(p, t);
+        setProject(p, true);
         askName(); say("Proyecto creado: escribe su nombre", "Project created: type its name");
     }
     void openProject(int i) {
@@ -121,12 +149,51 @@ struct App {
     }
     void erase() { editFresh = false; size_t n = strlen(edit); if (n) edit[n - 1] = 0; }
 
+    void setMode(int m) { __atomic_store_n(&aPlaying, m, __ATOMIC_RELEASE); }
+    void togglePattern() { setMode(aPlaying == 2 ? 0 : 2); }
+    Pattern& pattern() { return proj.pt[proj.pat]; }
+    void setStep(int d, int i, int v) {
+        if (pattern().step[d][i] == v) return;
+        pushUndo(); pattern().step[d][i] = (uint8_t)v; syncAudio();
+    }
+    // Golpe en directo; si se está grabando, se anota en el paso más cercano.
+    void playPad(int d) {
+        int skipStep = -1; flash[d] = 0.15f; track = d;
+        if (recording && aPlaying == 2) {
+            int pos = __atomic_load_n(&engine.position, __ATOMIC_RELAXED), len = pattern().len;
+            bool ahead = pos % 1000 >= 500; int i = (pos / 1000 + (ahead ? 1 : 0)) % len;
+            if (!recPushed) { pushUndo(); recPushed = true; }
+            pattern().step[d][i] = 1; if (ahead) skipStep = i; syncAudio();
+        }
+        engine.hit(d, 2, skipStep);
+    }
+    void toggleRecord() {
+        recording = !recording; recPushed = false;
+        if (recording && aPlaying != 2) setMode(2);
+    }
+    void openPads() { recording = false; go(S_PADS); }
+
     void activate(int id) {
         if (id < 3) { go((Screen)id); return; }
         if (id == 10) go(S_TEMPLATES);
         else if (id == 11) go(S_OPEN);
         else if (id == 12) save();
-        else if (id == 13) { __atomic_store_n(&aPlaying, !aPlaying, __ATOMIC_RELEASE); }
+        else if (id == 13) setMode(aPlaying ? 0 : 1);
+        else if (id == 60) go(S_BEAT);
+        else if (id == 700 || id == 912) togglePattern();
+        else if (id >= 701 && id <= 706) adjust(id, 1);
+        else if (id == 707) openPads();
+        else if (id == 708 || id == 709) adjust(id, 1);
+        else if (id == 710) { pushUndo(); proj.mute[track] = !proj.mute[track]; syncAudio(); }
+        else if (id == 711) { pushUndo(); memset(pattern().step[track], 0, STEPS); syncAudio(); say("Pista vaciada", "Track cleared"); }
+        else if (id >= 720 && id < 720 + DRUMS) engine.hit(id - 720, 2);
+        else if (id >= 800 && id < 800 + DRUMS * 16) {
+            int d = (id - 800) / 16, i = gridPage * 16 + (id - 800) % 16, v = (pattern().step[d][i] + 1) % 3;
+            setStep(d, i, v); if (v && aPlaying != 2) engine.hit(d, v);
+        }
+        else if (id >= 900 && id < 900 + DRUMS) playPad(id - 900);
+        else if (id == 910) toggleRecord();
+        else if (id == 911) go(S_BEAT);
         else if (id == 14) { Project r; if (store.loadRecovery(&r)) { setProject(r, true); hasRecovery = false; go(S_PROJECT); say("Proyecto recuperado: guárdalo", "Recovered: save it"); } }
         else if (id == 20) askName();
         else if (id >= 21 && id <= 24) adjust(id, 1);
@@ -153,6 +220,14 @@ struct App {
         if (id == 22) proj.tonic = (proj.tonic + d + 12) % 12;
         if (id == 23) proj.scale = (proj.scale + d + 5) % 5;
         if (id == 24) proj.bars = clampi(proj.bars + d * 4, 4, 512);
+        if (id == 706) proj.bpm = clampi(proj.bpm + d, 40, 240);
+        if (id == 701) { proj.pat = (proj.pat + d + PATTERNS) % PATTERNS; gridPage = 0; before.pat = proj.pat; } // elegir no es un cambio
+        if (id == 702) { int n = pattern().len; pattern().len = d > 0 ? (n == 16 ? 32 : n == 32 ? 64 : 16) : (n == 64 ? 32 : n == 32 ? 16 : 64); }
+        if (id == 703) { int n = pattern().len / 16; gridPage = (gridPage + d + n) % n; }
+        if (id == 704) proj.swing = clampi(proj.swing + d * 5, 0, 60);
+        if (id == 705) { proj.kit = (proj.kit + d + KITS) % KITS; engine.hit(0, 2); }
+        if (id == 708) proj.vol[track] = (uint8_t)clampi(proj.vol[track] + d, 0, 10);
+        if (id == 709) proj.pan[track] = (int8_t)clampi(proj.pan[track] + d, -10, 10);
         if (memcmp(&before, &proj, sizeof proj)) { Project after = proj; proj = before; pushUndo(); proj = after; }
         if (id >= 30 && id <= 33) {
             if (id == 30) cfg.lang = !cfg.lang;
@@ -164,7 +239,9 @@ struct App {
         syncAudio();
     }
     void contextual(int id) {
-        if (screen == S_OPEN && id >= 200) { confirmArg = id - 200; confirmKind = CONFIRM_DELETE; back = S_OPEN; go(S_CONFIRM); }
+        if (screen == S_BEAT && id >= 800) setStep((id - 800) / 16, gridPage * 16 + (id - 800) % 16, 0);
+        else if (screen == S_BEAT && id >= 720 && id < 720 + DRUMS) { track = id - 720; activate(710); }
+        else if (screen == S_OPEN && id >= 200) { confirmArg = id - 200; confirmKind = CONFIRM_DELETE; back = S_OPEN; go(S_CONFIRM); }
         else if (screen == S_NAME) erase();
         else if (screen == S_CONTROLS && id >= 100 && id < 100 + A_COUNT) {
             input.bind[id - 100] = Binding{0, 0, 0}; defaultOne(id - 100); store.saveSettings(cfg, input.bind); say("Control restaurado", "Control restored");
@@ -173,8 +250,8 @@ struct App {
     void defaultOne(int a) { Binding d[A_COUNT]; defaultBindings(d); input.bind[a] = d[a]; }
 
     // ---------- Construcción de la pantalla actual ----------
-    void add(int x, int y, int w, int h, int id, int group, const char* label, const char* value = "", bool enabled = true, bool adj = false) {
-        if (nw == 96) return;
+    void add(int x, int y, int w, int h, int id, int group, const char* label, const char* value = "", bool enabled = true, int adj = 0) {
+        if (nw == 200) return;
         Widget& g = wg[nw++]; g = Widget{x, y, w, h, id, group, enabled, adj, {0}, {0}};
         snprintf(g.label, sizeof g.label, "%s", label); snprintf(g.value, sizeof g.value, "%s", value);
     }
@@ -194,9 +271,42 @@ struct App {
         for (auto& e : t) if (e.m == m) return e.n;
         return "-";
     }
+    void buildBeat() {
+        char v[64]; const Pattern& pt = pattern(); int pages = pt.len / 16;
+        if (gridPage >= pages) gridPage = 0;
+        add(60, 170, 200, 62, 700, 1, aPlaying == 2 ? tr("Detener", "Stop") : tr("Tocar", "Play"));
+        snprintf(v, sizeof v, "%c", 'A' + proj.pat); add(280, 170, 240, 62, 701, 1, tr("Patrón", "Pattern"), v, true, 2);
+        snprintf(v, sizeof v, "%d", pt.len); add(540, 170, 230, 62, 702, 1, tr("Pasos", "Steps"), v, true, 2);
+        snprintf(v, sizeof v, "%d/%d", gridPage + 1, pages); add(790, 170, 230, 62, 703, 1, tr("Pág.", "Page"), v, pages > 1, 2);
+        snprintf(v, sizeof v, "%d", proj.bpm); add(1040, 170, 230, 62, 706, 1, "BPM", v, true, 2);
+        snprintf(v, sizeof v, "%d%%", proj.swing); add(1290, 170, 250, 62, 704, 1, "Swing", v, true, 2);
+        add(1560, 170, 300, 62, 705, 1, "Kit", kKitNames[proj.kit], true, 2);
+        for (int d = 0; d < DRUMS; d++) {
+            int y = 290 + d * 70;
+            add(60, y, 290, 62, 720 + d, 2, kDrumNames[cfg.lang][d], proj.mute[d] ? "M" : "");
+            for (int c = 0; c < 16; c++) add(370 + c * 92 + (c / 4) * 8, y, 84, 62, 800 + d * 16 + c, 3, "");
+        }
+        snprintf(v, sizeof v, "%d", proj.vol[track]); add(370, 870, 300, 62, 708, 4, tr("Volumen", "Volume"), v, true, 2);
+        if (!proj.pan[track]) snprintf(v, sizeof v, "C"); else snprintf(v, sizeof v, "%c%d", proj.pan[track] < 0 ? 'I' : 'D', abs(proj.pan[track]));
+        add(690, 870, 300, 62, 709, 4, tr("Paneo", "Pan"), v, true, 2);
+        add(1010, 870, 260, 62, 710, 4, proj.mute[track] ? tr("Activar", "Unmute") : tr("Silenciar", "Mute"));
+        add(1290, 870, 270, 62, 711, 4, tr("Vaciar pista", "Clear track"));
+        add(1580, 870, 280, 62, 707, 4, tr("Modo pads", "Pad mode"));
+    }
+    void buildPads() {
+        // Misma disposición que la cruceta y los botones del DS4.
+        static const int at[DRUMS][2] = {{100, 460}, {380, 640}, {660, 460}, {380, 280}, {1020, 460}, {1300, 640}, {1580, 460}, {1300, 280}};
+        static const char* pads[DRUMS] = {"D-Izq  A", "D-Abajo  S", "D-Der  D", "D-Arriba  F", "Cuadrado  J", "X  K", "Círculo  L", "Triángulo  Ñ"};
+        for (int d = 0; d < DRUMS; d++) add(at[d][0], at[d][1], 240, 160, 900 + d, 1, kDrumNames[cfg.lang][d], pads[d]);
+        add(60, 870, 420, 62, 911, 2, tr("Volver (L1 / Esc)", "Back (L1 / Esc)"));
+        add(750, 870, 420, 62, 912, 2, aPlaying == 2 ? tr("Detener (R3)", "Stop (R3)") : tr("Tocar (R3)", "Play (R3)"));
+        add(1440, 870, 420, 62, 910, 2, recording ? tr("Dejar de grabar (R1)", "Stop recording (R1)") : tr("Grabar (R1 / R)", "Record (R1 / R)"));
+    }
     void build() {
         nw = 0;
         char v[64];
+        if (screen == S_BEAT) buildBeat();
+        if (screen == S_PADS) buildPads();
         const char* tabs[3] = {tr("Inicio", "Home"), tr("Proyecto", "Project"), tr("Configuración", "Settings")};
         if (screen <= S_SETTINGS) for (int i = 0; i < 3; i++) add(60 + i * 330, 100, 310, 56, i, 0, tabs[i]);
         if (screen == S_HOME) {
@@ -206,8 +316,8 @@ struct App {
             add(60, 452, 560, 70, 13, 1, aPlaying ? tr("Detener metrónomo", "Stop metronome") : tr("Reproducir metrónomo", "Play metronome"));
             if (hasRecovery) add(60, 536, 560, 70, 14, 1, tr("Recuperar cambios sin guardar", "Recover unsaved changes"));
             const char* mods[6] = {"Beat Maker", "Piano Roll", "Playlist", "Mixer", "Vocal Studio", tr("Sonidos", "Sounds")};
-            const char* when[6] = {"Fase 5", "Fase 6", "Fase 7", "Fase 7", "Fase 8", "Fase 5"};
-            for (int i = 0; i < 6; i++) add(60 + (i % 3) * 610, 760 + (i / 3) * 90, 580, 74, 60 + i, 2, mods[i], when[i], false);
+            const char* when[6] = {"", "Fase 6", "Fase 7", "Fase 7", "Fase 8", "Fase 8"};
+            for (int i = 0; i < 6; i++) add(60 + (i % 3) * 610, 760 + (i / 3) * 90, 580, 74, 60 + i, 2, mods[i], when[i], i == 0);
         } else if (screen == S_PROJECT) {
             add(60, 200, 900, 70, 20, 1, tr("Nombre", "Name"), proj.name);
             snprintf(v, sizeof v, "%d", proj.bpm); add(60, 284, 900, 70, 21, 1, "BPM", v, true, true);
@@ -281,7 +391,9 @@ struct App {
     }
 
     void update(const RawInput& raw, float dt) {
+        const RawInput before = input.prev;
         Events e = input.update(raw, dt);
+        for (float& f : flash) if (f > 0) f -= dt;
         px = e.px; py = e.py; showPointer = input.pointerAge < 4; device = e.device;
         if (toastT > 0) toastT -= dt;
         autosaveT += dt;
@@ -305,6 +417,7 @@ struct App {
         int over = -1;
         for (int i = 0; i < nw; i++) { const Widget& g = wg[i]; if (g.enabled && e.px >= g.x && e.px < g.x + g.w && e.py >= g.y && e.py < g.y + g.h) over = i; }
         if (over >= 0 && (e.pointer || e.click || e.rightClick || e.wheel)) focus = over;
+        if (screen == S_PADS) { padsInput(raw, before, e, over); build(); return; }
 
         if (screen == S_NAME && (e.ntyped || e.backspace || e.newKey == 40 || e.newKey == 88 || e.newKey == 41)) {
             // Con teclado físico, las letras escriben en vez de activar atajos.
@@ -313,11 +426,11 @@ struct App {
             if (e.newKey == 40 || e.newKey == 88) rename(); else if (e.newKey == 41) go(S_PROJECT);
             build(); return;
         }
-        int id = nw ? wg[focus].id : -1; bool adj = nw && wg[focus].adjust;
+        int id = nw ? wg[focus].id : -1; int adj = nw ? wg[focus].adjust : 0;
         if (e.act[A_UP]) move(0, -1);
         else if (e.act[A_DOWN]) move(0, 1);
-        else if (e.act[A_LEFT]) { if (adj) adjust(id, -1); else move(-1, 0); }
-        else if (e.act[A_RIGHT]) { if (adj) adjust(id, 1); else move(1, 0); }
+        else if (e.act[A_LEFT]) { if (adj == 1) adjust(id, -1); else move(-1, 0); }
+        else if (e.act[A_RIGHT]) { if (adj == 1) adjust(id, 1); else move(1, 0); }
         else if (e.act[A_PANEL]) nextPanel();
         else if (e.click) { if (over >= 0) { if (adj) adjust(id, e.px < wg[over].x + wg[over].w - 90 ? -1 : 1); else activate(id); } }
         else if (e.rightClick) { if (over >= 0) contextual(id); }
@@ -330,13 +443,49 @@ struct App {
             else if (screen == S_CONFIRM) go(back); else go(S_HOME);
         }
         else if (e.act[A_MENU]) go(S_HOME);
+        else if (screen == S_BEAT && e.act[A_TOOLS]) openPads();
+        else if (screen == S_BEAT && (e.act[A_TAB_PREV] || e.act[A_TAB_NEXT])) adjust(703, e.act[A_TAB_NEXT] ? 1 : -1);
         else if (e.act[A_TOOLS]) go(S_SETTINGS);
         else if ((e.act[A_TAB_PREV] || e.act[A_TAB_NEXT]) && screen <= S_SETTINGS) go((Screen)((screen + (e.act[A_TAB_NEXT] ? 1 : 2)) % 3));
-        else if (e.act[A_PLAY]) activate(13);
+        else if (e.act[A_PLAY]) { if (screen == S_BEAT) togglePattern(); else activate(13); }
         else if (e.act[A_SAVE]) save();
         else if (e.act[A_UNDO]) doUndo(false);
         else if (e.act[A_REDO]) doUndo(true);
         build();
+        if (screen == S_BEAT && nw) {
+            int f = wg[focus].id, was = track;
+            if (f >= 720 && f < 720 + DRUMS) track = f - 720; else if (f >= 800) track = (f - 800) / 16;
+            if (was != track) build();
+        }
+    }
+
+    void padsInput(const RawInput& raw, const RawInput& before, const Events& e, int over) {
+        static const uint32_t bits[DRUMS] = {PAD_LEFT, PAD_DOWN, PAD_RIGHT, PAD_UP, PAD_SQUARE, PAD_CROSS, PAD_CIRCLE, PAD_TRIANGLE};
+        static const int keys[DRUMS] = {4, 22, 7, 9, 13, 14, 15, 51};
+        uint32_t fresh = raw.pad & ~before.pad;
+        for (int d = 0; d < DRUMS; d++) {
+            if (fresh & bits[d]) playPad(d);
+            for (int k = 0; k < 2; k++) {
+                int code = k ? 30 + d : keys[d];
+                if (!(raw.mods & 0x11) && Input::hasKey(raw, code) && !Input::hasKey(before, code)) playPad(d);
+            }
+        }
+        if (e.click && over >= 0) activate(wg[over].id);
+        if ((fresh & PAD_R1) || e.newKey == 21) toggleRecord();
+        if ((fresh & PAD_R3) || e.newKey == 44) togglePattern();
+        if ((fresh & PAD_L1) || e.newKey == 41 || e.act[A_MENU]) { recording = false; go(S_BEAT); }
+        if (e.act[A_SAVE]) save();
+        if (e.act[A_UNDO]) { doUndo(false); recPushed = false; }
+        if (aPlaying != 2) recording = false;
+    }
+
+    void drawStep(Canvas& c, const Widget& g, uint32_t acc) const {
+        int d = (g.id - 800) / 16, col = (g.id - 800) % 16, i = gridPage * 16 + col;
+        const Pattern& pt = proj.pt[proj.pat]; int v = pt.step[d][i];
+        bool head = __atomic_load_n(&aPlaying, __ATOMIC_RELAXED) == 2 && __atomic_load_n(&engine.position, __ATOMIC_RELAXED) / 1000 == i;
+        uint32_t base = (col / 4) % 2 ? 0xFF24262B : 0xFF303238;
+        c.rect(g.x, g.y, g.w, g.h, head ? 0xFF6A6E78 : base);
+        if (v) c.rect(g.x + 8, g.y + 8, g.w - 16, g.h - 16, v == 2 ? 0xFFFFFFFF : acc);
     }
 
     void draw(Canvas& c) const {
@@ -355,17 +504,26 @@ struct App {
             snprintf(s, sizeof s, "BPM: %d", proj.bpm); c.text(690, 360, s, FG);
             snprintf(s, sizeof s, "%s: %s %s", tr("Tonalidad", "Key"), kNotes[proj.tonic], kScales[cfg.lang][proj.scale]); c.text(690, 408, s, FG);
             snprintf(s, sizeof s, "%s: %d:%02d  (%d %s)", tr("Duración", "Length"), d / 60, d % 60, proj.bars, tr("compases", "bars")); c.text(690, 456, s, FG);
-            snprintf(s, sizeof s, "%s: 0", tr("Pistas", "Tracks")); c.text(690, 504, s, FG);
+            int used = 0; for (int t = 0; t < DRUMS; t++) { bool any = false; for (int p = 0; p < PATTERNS; p++) for (int i = 0; i < STEPS; i++) any = any || proj.pt[p].step[t][i]; used += any; }
+            snprintf(s, sizeof s, "%s: %d", tr("Pistas", "Tracks"), used); c.text(690, 504, s, FG);
             c.text(690, 552, dirty ? tr("Cambios sin guardar", "Unsaved changes") : store.find(proj.name) >= 0 ? tr("Guardado", "Saved") : tr("Nuevo, sin guardar", "New, not saved"), dirty ? 0xFFFFC857 : ACC);
             c.text(60, 720, tr("Módulos (llegan en las fases indicadas)", "Modules (arriving in the phases shown)"), DIM);
         }
         const char* title = screen == S_TEMPLATES ? tr("Elige una plantilla", "Choose a template") : screen == S_OPEN ? tr("Abrir proyecto", "Open project")
-                          : screen == S_CONTROLS ? tr("Controles (mando | teclado)", "Controls (controller | keyboard)") : screen == S_NAME ? tr("Nombre del proyecto", "Project name") : 0;
+                          : screen == S_CONTROLS ? tr("Controles (mando | teclado)", "Controls (controller | keyboard)") : screen == S_NAME ? tr("Nombre del proyecto", "Project name")
+                          : screen == S_BEAT ? "Beat Maker" : screen == S_PADS ? tr("Modo pads", "Pad mode") : 0;
         if (title) c.text(60, 110, title, ACC, 2);
         if (screen == S_OPEN && !store.count) c.text(60, 220, tr("Aún no hay proyectos guardados. Pulsa Volver.", "No saved projects yet. Press Back."), DIM);
         if (screen == S_NAME) { c.rect(360, 230, 1184, 84, PANEL); snprintf(s, sizeof s, "%s_", edit); c.text(384, 244, s, editFresh ? DIM : FG, 2);
             c.text(360, 180, tr("Escribe con el teclado y pulsa Enter, o usa el ratón o el mando", "Type on the keyboard and press Enter, or use mouse or controller"), DIM);
         }
+        if (screen == S_BEAT) {
+            snprintf(s, sizeof s, "%s%s", proj.name, dirty ? " *" : ""); c.text(420, 124, s, DIM);
+            c.text(60, 887, kDrumNames[cfg.lang][track], ACC);
+            for (int i = 0; i < 16; i++) { snprintf(s, sizeof s, "%d", gridPage * 16 + i + 1); c.text(370 + i * 92 + (i / 4) * 8 + 28, 252, s, i % 4 ? DIM : FG); }
+        }
+        if (screen == S_PADS) c.text(60, 190, recording ? tr("GRABANDO: tus golpes se añaden al patrón", "RECORDING: your hits are added to the pattern")
+                                                          : tr("Toca con el mando, el teclado o el ratón", "Play with controller, keyboard or mouse"), recording ? 0xFFFF5050 : DIM);
         if (screen == S_CONFIRM) {
             c.rect(420, 360, 1080, 320, PANEL);
             const char* q = confirmKind == CONFIRM_DELETE ? tr("¿Borrar este proyecto? No se puede deshacer.", "Delete this project? This cannot be undone.")
@@ -375,8 +533,15 @@ struct App {
         }
         for (int i = 0; i < nw; i++) {
             const Widget& g = wg[i];
-            bool f = i == focus;
-            if (f) c.rect(g.x - 4, g.y - 4, g.w + 8, g.h + 8, ACC);
+            bool f = i == focus && screen != S_PADS;
+            if (f) c.rect(g.x - 4, g.y - 4, g.w + 8, g.h + 8, screen == S_BEAT ? 0xFFFFC857 : ACC);
+            if (screen == S_BEAT && g.id >= 800) { drawStep(c, g, ACC); continue; }
+            if (screen == S_PADS && g.id >= 900 && g.id < 900 + DRUMS) {
+                bool lit = flash[g.id - 900] > 0;
+                c.rect(g.x, g.y, g.w, g.h, lit ? ACC : BTN);
+                c.text(g.x + 18, g.y + 36, g.label, FG, 1); c.text(g.x + 18, g.y + 104, g.value, lit ? FG : DIM);
+                continue;
+            }
             c.rect(g.x, g.y, g.w, g.h, !g.enabled ? PANEL : (screen <= S_SETTINGS && g.id == screen) ? 0xFF3A3D45 : BTN);
             c.text(g.x + 18, g.y + (g.h - 28) / 2, g.label, g.enabled ? FG : DIM);
             if (g.value[0]) {
@@ -392,7 +557,12 @@ struct App {
             for (int i = 0; i < 4; i++) c.rect(1420 + i * 44, 44, 30, 30, beat && (beat - 1) % 4 == i ? ACC : BTN);
         }
         if (toastT > 0) { c.rect(60, 966, 1800, 50, PANEL); c.text(80, 977, toast, ACC); }
-        c.text(60, 1032, device == 0 ? tr("X elegir  Círculo volver  Cuadrado borrar  L1/R1 pestañas  L2/R2 ajustar  R3 reproducir  OPTIONS menú (mantener: guardar)",
+        if (screen == S_BEAT) c.text(60, 1032, device == 0 ? tr("X poner/acento/quitar  Cuadrado borrar  Triángulo pads  L1/R1 página  L2/R2 ajustar  R3 tocar",
+                                                              "X add/accent/remove  Square erase  Triangle pads  L1/R1 page  L2/R2 adjust  R3 play")
+                                                          : tr("Clic o Enter: poner/acento/quitar  Clic derecho o Supr: borrar  Espacio tocar  T pads  - / = ajustar",
+                                                               "Click or Enter: add/accent/remove  Right click or Del: erase  Space play  T pads  - / = adjust"), DIM);
+        else if (screen == S_PADS) c.text(60, 1032, tr("L1 / Esc volver   R1 / R grabar   R3 / Espacio tocar", "L1 / Esc back   R1 / R record   R3 / Space play"), DIM);
+        else c.text(60, 1032, device == 0 ? tr("X elegir  Círculo volver  Cuadrado borrar  L1/R1 pestañas  L2/R2 ajustar  R3 reproducir  OPTIONS menú (mantener: guardar)",
                                            "X select  Circle back  Square delete  L1/R1 tabs  L2/R2 adjust  R3 play  OPTIONS menu (hold: save)")
                                         : tr("Enter elegir  Esc volver  Supr borrar  Tab panel  Espacio reproducir  Ctrl+S guardar  Ctrl+Z / Ctrl+Y",
                                              "Enter select  Esc back  Del delete  Tab panel  Space play  Ctrl+S save  Ctrl+Z / Ctrl+Y"), DIM);

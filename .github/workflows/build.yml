@@ -7,7 +7,7 @@ on:
       version:
         description: 'Versión del Release'
         required: true
-        default: 'v0.3.0'
+        default: 'v0.4.0'
 permissions:
   contents: write
 jobs:
