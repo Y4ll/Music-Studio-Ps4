@@ -1,10 +1,10 @@
-**Fases 4 y 5: motor de audio y Beat Maker.**
+**Fase 6: Piano Roll e instrumentos.**
 
-- 8 sonidos de batería y 808 (afinado a la tonalidad del proyecto), 4 kits sintetizados dentro de la app.
-- Secuenciador de 16, 32 o 64 pasos, 4 patrones, acentos, swing, volumen, paneo y silencio por pista.
-- Modo pads con el DS4, teclado o ratón, con grabación en directo ajustada al paso.
-- Las plantillas traen un ritmo inicial. Los proyectos de la versión anterior se abren igual.
-- Todavía no hay Piano Roll, Playlist, Mixer ni estudio vocal, ni exportación a WAV.
+- 14 instrumentos sintetizados (no son grabaciones de instrumentos reales) con volumen, ADSR, filtro, resonancia y pitch.
+- Piano Roll con 4 pistas por patrón: dibujar, mover, alargar, fuerza, escala, zoom, cuantizar, copiar y pegar por compás.
+- Beat Maker: se añaden crash, platillo, Solo, duplicar y borrar patrón.
+- Los proyectos anteriores se abren igual.
+- Todavía no hay Playlist, Mixer, estudio vocal ni exportación a WAV. Las notas no se graban en directo.
 
 **Instalar:** si la versión anterior no se deja actualizar, bórrala e instala esta.
 Probado en PC con pruebas automáticas; falta probar esta versión en una PS4.

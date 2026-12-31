@@ -4,7 +4,7 @@
 #include "core.h"
 #include "project.h"
 
-enum Screen { S_HOME, S_PROJECT, S_SETTINGS, S_OPEN, S_TEMPLATES, S_CONTROLS, S_NAME, S_CONFIRM, S_BEAT, S_PADS };
+enum Screen { S_HOME, S_PROJECT, S_SETTINGS, S_OPEN, S_TEMPLATES, S_CONTROLS, S_NAME, S_CONFIRM, S_BEAT, S_PADS, S_PIANO, S_SOUND };
 struct Widget { int x, y, w, h, id, group; bool enabled; int adjust; // 1: flechas y L2/R2; 2: solo L2/R2, clic y rueda
     char label[64], value[64]; };
 struct Template { const char* es; const char* en; int bpm, tonic, scale, bars; };
@@ -22,7 +22,11 @@ struct App {
     int page = 0, confirmKind = 0, confirmArg = 0, pending = -1, capture = -1;
     char edit[NAME_MAX_LEN + 1] = {0};
     bool editFresh = false; // el nombre propuesto se sustituye al empezar a escribir
-    char toast[120] = {0}; float toastT = 0, autosaveT = 0;
+    char toast[120] = {0};
+    // Piano Roll: pista, cursor, vista y edición.
+    int itrack = 0, curStep = 0, curPitch = 60, viewStep = 0, viewLow = 53, zoomH = 0, zoomV = 0, snapIdx = 0;
+    bool editPushed = false;
+    int noteLen = 2, noteVel = 100, moving = -1, drag = 0, dragOff = 0, clipN = 0; Note clip[NOTES] = {}; float toastT = 0, autosaveT = 0;
     int px = 960, py = 540; bool showPointer = true; int device = 1; // teclado y ratón por defecto
     // Compartido con el hilo de audio (accesos atómicos).
     int aPlaying = 0, aBpm = 120, aVolume = 8, aBeat = 0;
@@ -43,7 +47,8 @@ struct App {
         EngineState s; const Pattern& pt = proj.pt[proj.pat];
         s.bpm = proj.bpm; s.swing = proj.swing; s.kit = proj.kit; s.tonic = proj.tonic; s.len = pt.len;
         memcpy(s.step, pt.step, sizeof s.step); memcpy(s.vol, proj.vol, sizeof s.vol);
-        memcpy(s.mute, proj.mute, sizeof s.mute); memcpy(s.pan, proj.pan, sizeof s.pan);
+        memcpy(s.mute, proj.mute, sizeof s.mute); memcpy(s.pan, proj.pan, sizeof s.pan); memcpy(s.solo, proj.solo, sizeof s.solo);
+        memcpy(s.patch, proj.patch, sizeof s.patch); memcpy(s.count, pt.count, sizeof s.count); memcpy(s.note, pt.note, sizeof s.note);
         engine.publish(s);
         __atomic_store_n(&aBpm, proj.bpm, __ATOMIC_RELAXED); __atomic_store_n(&aVolume, cfg.volume, __ATOMIC_RELAXED);
     }
@@ -85,7 +90,7 @@ struct App {
         int& nf = forward ? nRedo : nUndo; int& nt = forward ? nUndo : nRedo;
         if (!nf) { say("No hay más cambios", "Nothing left"); return; }
         if (nt < 32) to[nt++] = proj;
-        proj = from[--nf]; dirty = true; syncAudio();
+        proj = from[--nf]; dirty = true; moving = -1; drag = 0; syncAudio();
     }
     void save() {
         if (store.save(proj)) { dirty = false; store.clearRecovery(); hasRecovery = false; say("Proyecto guardado", "Project saved"); }
@@ -180,6 +185,12 @@ struct App {
         else if (id == 12) save();
         else if (id == 13) setMode(aPlaying ? 0 : 1);
         else if (id == 60) go(S_BEAT);
+        else if (id == 61) openPiano();
+        else if (id == 713) { pushUndo(); proj.solo[track] = !proj.solo[track]; syncAudio(); }
+        else if (id == 714) { int to = (proj.pat + 1) % PATTERNS; pushUndo(); proj.pt[to] = proj.pt[proj.pat]; proj.pat = to; syncAudio();
+                              snprintf(toast, sizeof toast, "%s %c", tr("Patrón duplicado en", "Pattern duplicated to"), 'A' + to); toastT = 3; }
+        else if (id == 715) { pushUndo(); int len = pattern().len; memset(&pattern(), 0, sizeof(Pattern)); pattern().len = len; syncAudio(); say("Patrón borrado", "Pattern cleared"); }
+        else if (id >= 1000 && id < 1200) pianoActivate(id);
         else if (id == 700 || id == 912) togglePattern();
         else if (id >= 701 && id <= 706) adjust(id, 1);
         else if (id == 707) openPads();
@@ -216,6 +227,7 @@ struct App {
     }
     void adjust(int id, int d) {
         Project before = proj;
+        if (id == 701 || id == 702) { moving = -1; drag = 0; }
         if (id == 21) proj.bpm = clampi(proj.bpm + d, 40, 240);
         if (id == 22) proj.tonic = (proj.tonic + d + 12) % 12;
         if (id == 23) proj.scale = (proj.scale + d + 5) % 5;
@@ -228,6 +240,7 @@ struct App {
         if (id == 705) { proj.kit = (proj.kit + d + KITS) % KITS; engine.hit(0, 2); }
         if (id == 708) proj.vol[track] = (uint8_t)clampi(proj.vol[track] + d, 0, 10);
         if (id == 709) proj.pan[track] = (int8_t)clampi(proj.pan[track] + d, -10, 10);
+        adjustPiano(id, d);
         if (memcmp(&before, &proj, sizeof proj)) { Project after = proj; proj = before; pushUndo(); proj = after; }
         if (id >= 30 && id <= 33) {
             if (id == 30) cfg.lang = !cfg.lang;
@@ -282,31 +295,38 @@ struct App {
         snprintf(v, sizeof v, "%d%%", proj.swing); add(1290, 170, 250, 62, 704, 1, "Swing", v, true, 2);
         add(1560, 170, 300, 62, 705, 1, "Kit", kKitNames[proj.kit], true, 2);
         for (int d = 0; d < DRUMS; d++) {
-            int y = 290 + d * 70;
-            add(60, y, 290, 62, 720 + d, 2, kDrumNames[cfg.lang][d], proj.mute[d] ? "M" : "");
-            for (int c = 0; c < 16; c++) add(370 + c * 92 + (c / 4) * 8, y, 84, 62, 800 + d * 16 + c, 3, "");
+            int y = 286 + d * 57;
+            add(60, y, 290, 50, 720 + d, 2, kDrumNames[cfg.lang][d], proj.solo[d] ? "S" : proj.mute[d] ? "M" : "");
+            for (int c = 0; c < 16; c++) add(370 + c * 92 + (c / 4) * 8, y, 84, 50, 800 + d * 16 + c, 3, "");
         }
-        snprintf(v, sizeof v, "%d", proj.vol[track]); add(370, 870, 300, 62, 708, 4, tr("Volumen", "Volume"), v, true, 2);
+        snprintf(v, sizeof v, "%d", proj.vol[track]); add(260, 870, 230, 62, 708, 4, tr("Volumen", "Volume"), v, true, 2);
         if (!proj.pan[track]) snprintf(v, sizeof v, "C"); else snprintf(v, sizeof v, "%c%d", proj.pan[track] < 0 ? 'I' : 'D', abs(proj.pan[track]));
-        add(690, 870, 300, 62, 709, 4, tr("Paneo", "Pan"), v, true, 2);
-        add(1010, 870, 260, 62, 710, 4, proj.mute[track] ? tr("Activar", "Unmute") : tr("Silenciar", "Mute"));
-        add(1290, 870, 270, 62, 711, 4, tr("Vaciar pista", "Clear track"));
-        add(1580, 870, 280, 62, 707, 4, tr("Modo pads", "Pad mode"));
+        add(500, 870, 210, 62, 709, 4, tr("Paneo", "Pan"), v, true, 2);
+        add(720, 870, 170, 62, 710, 4, proj.mute[track] ? tr("Activar", "Unmute") : tr("Silenciar", "Mute"));
+        add(900, 870, 110, 62, 713, 4, "Solo", proj.solo[track] ? "*" : "");
+        add(1020, 870, 200, 62, 711, 4, tr("Vaciar pista", "Clear track"));
+        add(1230, 870, 240, 62, 714, 4, tr("Duplicar patrón", "Duplicate"));
+        add(1480, 870, 220, 62, 715, 4, tr("Borrar patrón", "Clear pattern"));
+        add(1710, 870, 150, 62, 707, 4, "Pads");
     }
     void buildPads() {
         // Misma disposición que la cruceta y los botones del DS4.
-        static const int at[DRUMS][2] = {{100, 460}, {380, 640}, {660, 460}, {380, 280}, {1020, 460}, {1300, 640}, {1580, 460}, {1300, 280}};
-        static const char* pads[DRUMS] = {"D-Izq  A", "D-Abajo  S", "D-Der  D", "D-Arriba  F", "Cuadrado  J", "X  K", "Círculo  L", "Triángulo  Ñ"};
+        static const int at[DRUMS][2] = {{100, 460}, {380, 640}, {660, 460}, {380, 280}, {1020, 460}, {1300, 640}, {1580, 460}, {1300, 280}, {690, 240}, {990, 240}};
+        static const char* pads[DRUMS] = {"D-Izq  A", "D-Abajo  S", "D-Der  D", "D-Arriba  F", "Cuadrado  J", "X  K", "Círculo  L", "Triángulo  Ñ", "L2  G", "R2  H"};
         for (int d = 0; d < DRUMS; d++) add(at[d][0], at[d][1], 240, 160, 900 + d, 1, kDrumNames[cfg.lang][d], pads[d]);
         add(60, 870, 420, 62, 911, 2, tr("Volver (L1 / Esc)", "Back (L1 / Esc)"));
         add(750, 870, 420, 62, 912, 2, aPlaying == 2 ? tr("Detener (R3)", "Stop (R3)") : tr("Tocar (R3)", "Play (R3)"));
         add(1440, 870, 420, 62, 910, 2, recording ? tr("Dejar de grabar (R1)", "Stop recording (R1)") : tr("Grabar (R1 / R)", "Record (R1 / R)"));
     }
+#include "piano_ui.h"
+
     void build() {
         nw = 0;
         char v[64];
         if (screen == S_BEAT) buildBeat();
         if (screen == S_PADS) buildPads();
+        if (screen == S_PIANO) buildPiano();
+        if (screen == S_SOUND) buildSound();
         const char* tabs[3] = {tr("Inicio", "Home"), tr("Proyecto", "Project"), tr("Configuración", "Settings")};
         if (screen <= S_SETTINGS) for (int i = 0; i < 3; i++) add(60 + i * 330, 100, 310, 56, i, 0, tabs[i]);
         if (screen == S_HOME) {
@@ -316,8 +336,8 @@ struct App {
             add(60, 452, 560, 70, 13, 1, aPlaying ? tr("Detener metrónomo", "Stop metronome") : tr("Reproducir metrónomo", "Play metronome"));
             if (hasRecovery) add(60, 536, 560, 70, 14, 1, tr("Recuperar cambios sin guardar", "Recover unsaved changes"));
             const char* mods[6] = {"Beat Maker", "Piano Roll", "Playlist", "Mixer", "Vocal Studio", tr("Sonidos", "Sounds")};
-            const char* when[6] = {"", "Fase 6", "Fase 7", "Fase 7", "Fase 8", "Fase 8"};
-            for (int i = 0; i < 6; i++) add(60 + (i % 3) * 610, 760 + (i / 3) * 90, 580, 74, 60 + i, 2, mods[i], when[i], i == 0);
+            const char* when[6] = {"", "", "Fase 7", "Fase 7", "Fase 8", "Fase 8"};
+            for (int i = 0; i < 6; i++) add(60 + (i % 3) * 610, 760 + (i / 3) * 90, 580, 74, 60 + i, 2, mods[i], when[i], i < 2);
         } else if (screen == S_PROJECT) {
             add(60, 200, 900, 70, 20, 1, tr("Nombre", "Name"), proj.name);
             snprintf(v, sizeof v, "%d", proj.bpm); add(60, 284, 900, 70, 21, 1, "BPM", v, true, true);
@@ -426,6 +446,7 @@ struct App {
             if (e.newKey == 40 || e.newKey == 88) rename(); else if (e.newKey == 41) go(S_PROJECT);
             build(); return;
         }
+        if (screen == S_PIANO && pianoInput(raw, before, e, over)) { build(); return; }
         int id = nw ? wg[focus].id : -1; int adj = nw ? wg[focus].adjust : 0;
         if (e.act[A_UP]) move(0, -1);
         else if (e.act[A_DOWN]) move(0, 1);
@@ -440,14 +461,14 @@ struct App {
         else if (e.act[A_DEC] || e.act[A_INC]) { if (adj) adjust(id, (e.act[A_INC] ? 1 : -1) * (id == 21 ? 5 : 1)); }
         else if (e.act[A_BACK]) {
             if (screen == S_NAME) go(S_PROJECT); else if (screen == S_CONTROLS) go(S_SETTINGS);
-            else if (screen == S_CONFIRM) go(back); else go(S_HOME);
+            else if (screen == S_CONFIRM) go(back); else if (screen == S_SOUND) openPiano(); else go(S_HOME);
         }
         else if (e.act[A_MENU]) go(S_HOME);
         else if (screen == S_BEAT && e.act[A_TOOLS]) openPads();
         else if (screen == S_BEAT && (e.act[A_TAB_PREV] || e.act[A_TAB_NEXT])) adjust(703, e.act[A_TAB_NEXT] ? 1 : -1);
         else if (e.act[A_TOOLS]) go(S_SETTINGS);
         else if ((e.act[A_TAB_PREV] || e.act[A_TAB_NEXT]) && screen <= S_SETTINGS) go((Screen)((screen + (e.act[A_TAB_NEXT] ? 1 : 2)) % 3));
-        else if (e.act[A_PLAY]) { if (screen == S_BEAT) togglePattern(); else activate(13); }
+        else if (e.act[A_PLAY]) { if (screen == S_BEAT || screen == S_PIANO || screen == S_SOUND) togglePattern(); else activate(13); }
         else if (e.act[A_SAVE]) save();
         else if (e.act[A_UNDO]) doUndo(false);
         else if (e.act[A_REDO]) doUndo(true);
@@ -460,13 +481,13 @@ struct App {
     }
 
     void padsInput(const RawInput& raw, const RawInput& before, const Events& e, int over) {
-        static const uint32_t bits[DRUMS] = {PAD_LEFT, PAD_DOWN, PAD_RIGHT, PAD_UP, PAD_SQUARE, PAD_CROSS, PAD_CIRCLE, PAD_TRIANGLE};
-        static const int keys[DRUMS] = {4, 22, 7, 9, 13, 14, 15, 51};
+        static const uint32_t bits[DRUMS] = {PAD_LEFT, PAD_DOWN, PAD_RIGHT, PAD_UP, PAD_SQUARE, PAD_CROSS, PAD_CIRCLE, PAD_TRIANGLE, PAD_L2, PAD_R2};
+        static const int keys[DRUMS] = {4, 22, 7, 9, 13, 14, 15, 51, 10, 11};
         uint32_t fresh = raw.pad & ~before.pad;
         for (int d = 0; d < DRUMS; d++) {
             if (fresh & bits[d]) playPad(d);
             for (int k = 0; k < 2; k++) {
-                int code = k ? 30 + d : keys[d];
+                int code = k ? 30 + d : keys[d]; // 1-9 y 0
                 if (!(raw.mods & 0x11) && Input::hasKey(raw, code) && !Input::hasKey(before, code)) playPad(d);
             }
         }
@@ -511,7 +532,8 @@ struct App {
         }
         const char* title = screen == S_TEMPLATES ? tr("Elige una plantilla", "Choose a template") : screen == S_OPEN ? tr("Abrir proyecto", "Open project")
                           : screen == S_CONTROLS ? tr("Controles (mando | teclado)", "Controls (controller | keyboard)") : screen == S_NAME ? tr("Nombre del proyecto", "Project name")
-                          : screen == S_BEAT ? "Beat Maker" : screen == S_PADS ? tr("Modo pads", "Pad mode") : 0;
+                          : screen == S_BEAT ? "Beat Maker" : screen == S_PADS ? tr("Modo pads", "Pad mode")
+                          : screen == S_PIANO ? "Piano Roll" : screen == S_SOUND ? tr("Sonido del instrumento", "Instrument sound") : 0;
         if (title) c.text(60, 110, title, ACC, 2);
         if (screen == S_OPEN && !store.count) c.text(60, 220, tr("Aún no hay proyectos guardados. Pulsa Volver.", "No saved projects yet. Press Back."), DIM);
         if (screen == S_NAME) { c.rect(360, 230, 1184, 84, PANEL); snprintf(s, sizeof s, "%s_", edit); c.text(384, 244, s, editFresh ? DIM : FG, 2);
@@ -534,6 +556,7 @@ struct App {
         for (int i = 0; i < nw; i++) {
             const Widget& g = wg[i];
             bool f = i == focus && screen != S_PADS;
+            if (screen == S_PIANO && g.id == 1000) { drawPiano(c, g, ACC, f); continue; }
             if (f) c.rect(g.x - 4, g.y - 4, g.w + 8, g.h + 8, screen == S_BEAT ? 0xFFFFC857 : ACC);
             if (screen == S_BEAT && g.id >= 800) { drawStep(c, g, ACC); continue; }
             if (screen == S_PADS && g.id >= 900 && g.id < 900 + DRUMS) {
@@ -557,7 +580,8 @@ struct App {
             for (int i = 0; i < 4; i++) c.rect(1420 + i * 44, 44, 30, 30, beat && (beat - 1) % 4 == i ? ACC : BTN);
         }
         if (toastT > 0) { c.rect(60, 966, 1800, 50, PANEL); c.text(80, 977, toast, ACC); }
-        if (screen == S_BEAT) c.text(60, 1032, device == 0 ? tr("X poner/acento/quitar  Cuadrado borrar  Triángulo pads  L1/R1 página  L2/R2 ajustar  R3 tocar",
+        if (screen == S_PIANO) pianoHint(c, DIM);
+        else if (screen == S_BEAT) c.text(60, 1032, device == 0 ? tr("X poner/acento/quitar  Cuadrado borrar  Triángulo pads  L1/R1 página  L2/R2 ajustar  R3 tocar",
                                                               "X add/accent/remove  Square erase  Triangle pads  L1/R1 page  L2/R2 adjust  R3 play")
                                                           : tr("Clic o Enter: poner/acento/quitar  Clic derecho o Supr: borrar  Espacio tocar  T pads  - / = ajustar",
                                                                "Click or Enter: add/accent/remove  Right click or Del: erase  Space play  T pads  - / = adjust"), DIM);

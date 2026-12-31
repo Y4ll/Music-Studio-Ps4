@@ -1,6 +1,6 @@
 # Adaptado de los ejemplos de OpenOrbis. Requiere OO_PS4_TOOLCHAIN, clang y ld.lld (Linux).
 TITLE      := Music Studio PS4
-VERSION    := 1.04
+VERSION    := 1.05
 TITLE_ID   := MSTU00001
 CONTENT_ID := IV0000-MSTU00001_00-MUSICSTUDIOPS400
 LIBS       := -lc -lkernel -lc++ -lSceUserService -lSceVideoOut -lSceAudioOut -lSceAudioIn \

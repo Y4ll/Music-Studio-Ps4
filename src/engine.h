@@ -4,16 +4,21 @@
 #include <stdint.h>
 #include <string.h>
 #include <math.h>
+#include "synth.h"
 
-#define DRUMS 8
+#define DRUMS 10
+#define ITRACKS 4
+#define NOTES 128
 #define STEPS 64
 #define KITS 4
 #define KIT_LEN 72000 // 1,5 s a 48 kHz
 #define VOICES 32
 
 static const char* kDrumNames[2][DRUMS] = {
-    {"Bombo", "Caja", "Palmada", "Hi-hat", "Hat abierto", "Tom", "Percusión", "808"},
-    {"Kick", "Snare", "Clap", "Hi-hat", "Open hat", "Tom", "Perc", "808"}};
+    {"Bombo", "Caja", "Palmada", "Hi-hat", "Hat abierto", "Tom", "Percusión", "808", "Crash", "Platillo"},
+    {"Kick", "Snare", "Clap", "Hi-hat", "Open hat", "Tom", "Perc", "808", "Crash", "Cymbal"}};
+
+struct Note { uint8_t start, len, pitch, vel; }; // en pasos de 1/16; pitch MIDI
 static const char* kKitNames[KITS] = {"Trap", "Drill", "Reggaetón", "Pop"};
 
 struct KitBank { float s[KITS][DRUMS][KIT_LEN]; int len[KITS][DRUMS]; bool ready; };
@@ -53,14 +58,18 @@ inline void buildKits() {
                         v = sinf(phase) * expf(-t / 0.22f); break;
                 case 6: phase += TAU * (q == 2 ? 900.0f : 1700.0f) / SR;
                         v = (sinf(phase) + 0.3f * hp) * expf(-t / 0.028f); break;
-                default: f = 65.406f * (1 + 0.6f * expf(-t * 35)); phase += TAU * f / SR; // Do2
+                case 7: f = 65.406f * (1 + 0.6f * expf(-t * 35)); phase += TAU * f / SR; // Do2
                         v = tanhf(sinf(phase) * c.drive) * expf(-t / c.subDecay); break;
+                case 8: v = hp * expf(-t / (0.30f + c.hatDecay * 4)); break; // crash
+                default: { static const float fr[4] = {523, 847, 1337, 2113}; // platillo (ride)
+                    float m = 0; for (int n = 0; n < 4; n++) m += sinf(TAU * fr[n] * (2 + q * 0.11f) * t) > 0 ? 0.25f : -0.25f;
+                    v = (m * 0.8f + hp * 0.25f) * expf(-t / 0.45f); } break;
             }
             float attack = i < 24 ? i / 24.0f : 1, tail = i > KIT_LEN - 960 ? (KIT_LEN - i) / 960.0f : 1;
             o[i] = v * attack * tail;
             if (fabsf(o[i]) > peak) peak = fabsf(o[i]);
         }
-        static const float level[DRUMS] = {0.95f, 0.75f, 0.65f, 0.38f, 0.38f, 0.70f, 0.50f, 0.85f};
+        static const float level[DRUMS] = {0.95f, 0.75f, 0.65f, 0.38f, 0.38f, 0.70f, 0.50f, 0.85f, 0.50f, 0.35f};
         int len = 1;
         for (int i = 0; i < KIT_LEN; i++) { o[i] *= level[d] / peak; if (fabsf(o[i]) > 0.0005f) len = i + 1; }
         b.len[q][d] = len;
@@ -70,17 +79,19 @@ inline void buildKits() {
 
 struct EngineState {
     int bpm = 120, swing = 0, kit = 0, tonic = 0, len = 16;
-    uint8_t step[DRUMS][STEPS] = {{0}}, vol[DRUMS] = {0}, mute[DRUMS] = {0};
+    uint8_t step[DRUMS][STEPS] = {{0}}, vol[DRUMS] = {0}, mute[DRUMS] = {0}, solo[DRUMS] = {0};
     int8_t pan[DRUMS] = {0};
+    Patch patch[ITRACKS] = {presetPatch(0), presetPatch(4), presetPatch(8), presetPatch(9)};
+    int count[ITRACKS] = {0}; Note note[ITRACKS][NOTES] = {};
 };
 
 struct Voice { const float* data = 0; int len = 0, track = 0; double pos = 0, rate = 1; float l = 0, r = 0, fade = 1, fadeStep = 0; };
-struct Hit { int track, vel, skip; };
+struct Hit { int track, vel, skip, pitch; long gate; }; // pitch >= 0: nota del instrumento "track"
 
 struct Engine {
     EngineState shared, local; char lock = 0;
     Hit ring[64]; unsigned head = 0, tail = 0;
-    Voice voice[VOICES]; int skip[DRUMS];
+    Voice voice[VOICES]; int skip[DRUMS]; Synth synth;
     bool running = false; int next = 0, cur = 0; double left = 0, dur = 1;
     int position = 0; // paso * 1000 + fracción, para la interfaz
 
@@ -91,15 +102,18 @@ struct Engine {
         shared = s; __atomic_clear(&lock, __ATOMIC_RELEASE);
     }
     // skipStep: paso que el secuenciador no debe repetir porque ya sonó al grabarlo.
-    void hit(int track, int vel, int skipStep = -1) {
+    void note(int track, int pitch, int vel, long gate = 14400) { push(Hit{track, vel, -1, pitch, gate}); }
+    void hit(int track, int vel, int skipStep = -1) { push(Hit{track, vel, skipStep, -1, 0}); }
+    void push(const Hit& x) {
         unsigned h = head; if (h - __atomic_load_n(&tail, __ATOMIC_ACQUIRE) >= 64) return;
-        ring[h % 64] = Hit{track, vel, skipStep}; __atomic_store_n(&head, h + 1, __ATOMIC_RELEASE);
+        ring[h % 64] = x; __atomic_store_n(&head, h + 1, __ATOMIC_RELEASE);
     }
     int activeVoices() const { int n = 0; for (const Voice& v : voice) if (v.data) n++; return n; }
 
     void start(int d, int vel) {
         const EngineState& s = local; KitBank& b = kitBank();
         if (s.mute[d]) return;
+        for (int i = 0; i < DRUMS; i++) if (s.solo[i] && !s.solo[d]) return;
         // El hat cerrado corta al abierto; el 808 y cada sonido se cortan a sí mismos.
         for (Voice& v : voice) if (v.data && (v.track == d || (d == 3 && v.track == 4))) v.fadeStep = 1.0f / 240;
         Voice* slot = &voice[0];
@@ -115,9 +129,12 @@ struct Engine {
     void render(int16_t* out, int frames, bool play, float master) {
         if (!__atomic_test_and_set(&lock, __ATOMIC_ACQUIRE)) { local = shared; __atomic_clear(&lock, __ATOMIC_RELEASE); }
         if (play && !running) { next = 0; cur = 0; left = 0; for (int i = 0; i < DRUMS; i++) skip[i] = -1; }
+        if (!play && running) synth.releaseAll();
         running = play;
         for (unsigned h = __atomic_load_n(&head, __ATOMIC_ACQUIRE); tail != h; __atomic_store_n(&tail, tail + 1, __ATOMIC_RELEASE)) {
-            Hit x = ring[tail % 64]; start(x.track, x.vel);
+            Hit x = ring[tail % 64];
+            if (x.pitch >= 0) { synth.noteOn(local.patch[x.track], x.track, x.pitch, x.vel, x.gate); continue; }
+            start(x.track, x.vel);
             if (x.skip >= 0) skip[x.track] = x.skip;
         }
         const double stepLen = 48000.0 * 60.0 / local.bpm / 4.0, sw = local.swing / 200.0;
@@ -130,10 +147,14 @@ struct Engine {
                         if (skip[d] == cur) { skip[d] = -1; continue; }
                         if (local.step[d][cur]) start(d, local.step[d][cur]);
                     }
+                    for (int t = 0; t < ITRACKS; t++) for (int n = 0; n < local.count[t]; n++) {
+                        const Note& nt = local.note[t][n];
+                        if (nt.start == cur) synth.noteOn(local.patch[t], t, nt.pitch, nt.vel, (long)(nt.len * stepLen) - 48);
+                    }
                 }
                 left -= 1;
             }
-            float l = 0, r = 0;
+            float l = synth.next(), r = l;
             for (Voice& v : voice) {
                 if (!v.data) continue;
                 int a = (int)v.pos;

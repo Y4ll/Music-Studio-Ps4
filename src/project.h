@@ -9,11 +9,12 @@
 
 #define NAME_MAX_LEN 24
 #define PATTERNS 4
-#define JSON_MAX 8192
-struct Pattern { int len; uint8_t step[DRUMS][STEPS]; }; // 0 vacío, 1 golpe, 2 acento
+#define JSON_MAX 49152
+struct Pattern { int len; uint8_t step[DRUMS][STEPS]; int count[ITRACKS]; Note note[ITRACKS][NOTES]; }; // 0 vacío, 1 golpe, 2 acento
 struct Project {
     char name[NAME_MAX_LEN + 1]; int bpm, tonic, scale, bars;
-    int swing, kit, pat; uint8_t vol[DRUMS], mute[DRUMS]; int8_t pan[DRUMS]; Pattern pt[PATTERNS];
+    int swing, kit, pat; uint8_t vol[DRUMS], mute[DRUMS], solo[DRUMS]; int8_t pan[DRUMS]; Pattern pt[PATTERNS];
+    Patch patch[ITRACKS]; // instrumentos de las 4 pistas melódicas
 };
 struct Settings { int lang = 0, volume = 8, sensitivity = 5, theme = 0; };
 
@@ -27,6 +28,8 @@ inline Project makeProject(const char* name, int bpm, int tonic, int scale, int 
     p.bpm = bpm; p.tonic = tonic; p.scale = scale; p.bars = bars;
     for (int d = 0; d < DRUMS; d++) p.vol[d] = 8;
     for (int i = 0; i < PATTERNS; i++) p.pt[i].len = 16;
+    static const int inst[ITRACKS] = {0, 4, 8, 9};
+    for (int t = 0; t < ITRACKS; t++) p.patch[t] = presetPatch(inst[t]);
     return p;
 }
 inline int durationSeconds(const Project& p) { return p.bars * 4 * 60 / p.bpm; }
@@ -59,16 +62,34 @@ inline const char* jsonFind(const char* json, const char* key) {
     const char* p = strstr(json, pat); if (!p) return 0;
     p += strlen(pat); while (*p == ' ') p++; return p;
 }
+inline int hexByte(const char* s) {
+    int v = 0;
+    for (int i = 0; i < 2; i++) {
+        char c = s[i]; int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+        if (d < 0) return -1;
+        v = v * 16 + d;
+    }
+    return v;
+}
 inline int jsonInt(const char* j, const char* key, int def, int lo, int hi) {
     const char* p = jsonFind(j, key); return p ? clampi(atoi(p), lo, hi) : def;
 }
 
-// Formato versión 2: añade batería. Los proyectos de la versión 1 se siguen abriendo.
+// Formato versión 3: añade notas e instrumentos (la 2 añadió la batería). Las versiones anteriores se abren.
 inline void projectToJson(const Project& p, char* out, size_t cap) {
-    size_t n = snprintf(out, cap, "{\"format\":\"musicstudio-project\",\"version\":2,\"name\":\"%s\",\"bpm\":%d,\"tonic\":%d,\"scale\":%d,\"bars\":%d,\"swing\":%d,\"kit\":%d,\"pat\":%d",
+    size_t n = snprintf(out, cap, "{\"format\":\"musicstudio-project\",\"version\":3,\"name\":\"%s\",\"bpm\":%d,\"tonic\":%d,\"scale\":%d,\"bars\":%d,\"swing\":%d,\"kit\":%d,\"pat\":%d",
                         p.name, p.bpm, p.tonic, p.scale, p.bars, p.swing, p.kit, p.pat);
     for (int d = 0; d < DRUMS; d++)
-        n += snprintf(out + n, cap - n, ",\"vol%d\":%d,\"pan%d\":%d,\"mute%d\":%d", d, p.vol[d], d, p.pan[d], d, p.mute[d]);
+        n += snprintf(out + n, cap - n, ",\"vol%d\":%d,\"pan%d\":%d,\"mute%d\":%d,\"solo%d\":%d", d, p.vol[d], d, p.pan[d], d, p.mute[d], d, p.solo[d]);
+    for (int t = 0; t < ITRACKS; t++) { // instrumento, volumen, A, D, S, R, filtro, resonancia, pitch+24
+        const Patch& a = p.patch[t];
+        n += snprintf(out + n, cap - n, ",\"i%d\":\"%02x%02x%02x%02x%02x%02x%02x%02x%02x\"", t, a.inst, a.vol, a.att, a.dec, a.sus, a.rel, a.cut, a.res, a.pitch + 24);
+    }
+    for (int i = 0; i < PATTERNS; i++) for (int t = 0; t < ITRACKS; t++) {
+        n += snprintf(out + n, cap - n, ",\"n%d_%d\":\"", i, t); // 8 cifras hex por nota
+        for (int k = 0; k < p.pt[i].count[t]; k++) { const Note& a = p.pt[i].note[t][k]; n += snprintf(out + n, cap - n, "%02x%02x%02x%02x", a.start, a.len, a.pitch, a.vel); }
+        n += snprintf(out + n, cap - n, "\"");
+    }
     for (int i = 0; i < PATTERNS; i++) {
         n += snprintf(out + n, cap - n, ",\"len%d\":%d", i, p.pt[i].len);
         for (int d = 0; d < DRUMS; d++) {
@@ -80,7 +101,7 @@ inline void projectToJson(const Project& p, char* out, size_t cap) {
 }
 inline bool projectFromJson(const char* j, Project* out) {
     int ver = jsonInt(j, "version", 0, 0, 99);
-    if (!strstr(j, "\"musicstudio-project\"") || ver < 1 || ver > 2) return false;
+    if (!strstr(j, "\"musicstudio-project\"") || ver < 1 || ver > 3) return false;
     const char* n = jsonFind(j, "name"); if (!n || *n != '"') return false;
     const char* end = strchr(n + 1, '"'); if (!end || end - n - 1 > NAME_MAX_LEN) return false;
     char name[NAME_MAX_LEN + 1] = {0}; memcpy(name, n + 1, end - n - 1);
@@ -93,6 +114,29 @@ inline bool projectFromJson(const char* j, Project* out) {
         snprintf(key, sizeof key, "vol%d", d); p.vol[d] = (uint8_t)jsonInt(j, key, 8, 0, 10);
         snprintf(key, sizeof key, "pan%d", d); p.pan[d] = (int8_t)jsonInt(j, key, 0, -10, 10);
         snprintf(key, sizeof key, "mute%d", d); p.mute[d] = (uint8_t)jsonInt(j, key, 0, 0, 1);
+        snprintf(key, sizeof key, "solo%d", d); p.solo[d] = (uint8_t)jsonInt(j, key, 0, 0, 1);
+    }
+    for (int t = 0; t < ITRACKS; t++) {
+        snprintf(key, sizeof key, "i%d", t); const char* r = jsonFind(j, key);
+        int v[9]; bool ok = r && *r == '"';
+        for (int k = 0; ok && k < 9; k++) ok = (v[k] = hexByte(r + 1 + k * 2)) >= 0;
+        if (!ok) continue;
+        Patch& a = p.patch[t];
+        a.inst = (uint8_t)clampi(v[0], 0, INSTRUMENTS - 1); a.vol = (uint8_t)clampi(v[1], 0, 10);
+        uint8_t* f[6] = {&a.att, &a.dec, &a.sus, &a.rel, &a.cut, &a.res};
+        for (int k = 0; k < 6; k++) *f[k] = (uint8_t)clampi(v[2 + k], 0, 100);
+        a.pitch = (int8_t)(clampi(v[8], 0, 48) - 24);
+    }
+    for (int i = 0; i < PATTERNS; i++) for (int t = 0; t < ITRACKS; t++) {
+        snprintf(key, sizeof key, "n%d_%d", i, t); const char* r = jsonFind(j, key);
+        if (!r || *r != '"') continue;
+        for (const char* q = r + 1; p.pt[i].count[t] < NOTES; q += 8) {
+            int v[4]; bool ok = true;
+            for (int k = 0; ok && k < 4; k++) ok = (v[k] = hexByte(q + k * 2)) >= 0;
+            if (!ok) break;
+            p.pt[i].note[t][p.pt[i].count[t]++] = Note{(uint8_t)clampi(v[0], 0, STEPS - 1), (uint8_t)clampi(v[1], 1, STEPS),
+                                                       (uint8_t)clampi(v[2], 12, 108), (uint8_t)clampi(v[3], 1, 127)};
+        }
     }
     for (int i = 0; i < PATTERNS; i++) {
         snprintf(key, sizeof key, "len%d", i); int len = jsonInt(j, key, 16, 16, 64);
