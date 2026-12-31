@@ -7,7 +7,7 @@ on:
       version:
         description: 'Versión del Release'
         required: true
-        default: 'v0.2.0'
+        default: 'v0.3.0'
 permissions:
   contents: write
 jobs:
@@ -51,5 +51,5 @@ jobs:
             gh release upload "$TAG" *.pkg --clobber
           else
             gh release create "$TAG" *.pkg --target "$GITHUB_SHA" --latest \
-              --title "Music Studio PS4 $TAG (diagnóstico)" --notes-file NOTAS.md
+              --title "Music Studio PS4 $TAG" --notes-file NOTAS.md
           fi

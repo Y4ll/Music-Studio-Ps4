@@ -1,8 +1,9 @@
-Versión de **diagnóstico** (Fase 2). Todavía no es el estudio musical: sirve para probar en tu PS4
-el audio, el micrófono, el mando, el ratón y el teclado. Compilada, pero aún sin probar en una consola.
+**Fase 3: interfaz y navegación.** Proyectos, plantillas, configuración y controles.
+Todavía no hay Beat Maker, Piano Roll, Mixer ni estudio vocal (aparecen atenuados con su fase).
 
-**Instalar:** copia el `.pkg` a una USB (exFAT) y, con GoldHEN activo, ve a
-Debug Settings > Game > Package Installer.
+- Mando, teclado y ratón; panel táctil como cursor; controles reasignables.
+- Crear, abrir, guardar y borrar proyectos; deshacer y rehacer; recuperación de cambios.
+- Metrónomo al BPM del proyecto. Español e inglés.
 
-**Probar:** sigue los botones que muestra la pantalla. El informe queda en
-`/data/musicstudio/diagnostico.txt`.
+**Instalar:** si la versión anterior no se deja actualizar, bórrala e instala esta.
+Probado en PC con pruebas automáticas; falta probar esta versión en una PS4.

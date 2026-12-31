@@ -1,6 +1,6 @@
 # Adaptado de los ejemplos de OpenOrbis. Requiere OO_PS4_TOOLCHAIN, clang y ld.lld (Linux).
-TITLE      := Music Studio PS4 (diagnostico)
-VERSION    := 1.00
+TITLE      := Music Studio PS4
+VERSION    := 1.03
 TITLE_ID   := MSTU00001
 CONTENT_ID := IV0000-MSTU00001_00-MUSICSTUDIOPS400
 LIBS       := -lc -lkernel -lc++ -lSceUserService -lSceVideoOut -lSceAudioOut -lSceAudioIn \
@@ -17,7 +17,7 @@ LDFLAGS   := -m elf_x86_64 -pie --script $(TOOLCHAIN)/link.x --eh-frame-hdr -L$(
 
 all: $(CONTENT_ID).pkg
 
-build/main.o: src/main.cpp src/core.h src/ps4_extra.h src/font_data.h
+build/main.o: src/main.cpp $(wildcard src/*.h)
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -o $@ $<
 
@@ -47,6 +47,7 @@ $(CONTENT_ID).pkg: pkg.gp4
 test:
 	mkdir -p build
 	g++ -std=c++17 -Wall tests/test_core.cpp -o build/test_core && ./build/test_core
+	g++ -std=gnu++17 -O1 -Wall tests/test_app.cpp -o build/test_app && ./build/test_app
 
 clean:
 	rm -rf build eboot.bin pkg.gp4 sce_sys/param.sfo *.pkg
