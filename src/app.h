@@ -19,8 +19,9 @@ struct App {
     bool dirty = false, hasRecovery = false;
     int page = 0, confirmKind = 0, confirmArg = 0, pending = -1, capture = -1;
     char edit[NAME_MAX_LEN + 1] = {0};
+    bool editFresh = false; // el nombre propuesto se sustituye al empezar a escribir
     char toast[120] = {0}; float toastT = 0, autosaveT = 0;
-    int px = 960, py = 540; bool showPointer = false; int device = 0;
+    int px = 960, py = 540; bool showPointer = true; int device = 1; // teclado y ratón por defecto
     // Compartido con el hilo de audio (accesos atómicos).
     int aPlaying = 0, aBpm = 120, aVolume = 8, aBeat = 0;
     double aPos = 0; float aEnv = 0, aPhase = 0, aFreq = 880;
@@ -33,7 +34,7 @@ struct App {
         proj = makeProject("Proyecto 1", 120, 0, 0, 16);
         if (store.count) store.load(store.names[0], &proj);
         Project r; hasRecovery = store.loadRecovery(&r);
-        input.sensitivity = cfg.sensitivity; syncAudio(); build();
+        input.sensitivity = cfg.sensitivity; input.device = 1; input.pointerAge = 0; syncAudio(); build();
     }
     void syncAudio() { __atomic_store_n(&aBpm, proj.bpm, __ATOMIC_RELAXED); __atomic_store_n(&aVolume, cfg.volume, __ATOMIC_RELAXED); }
 
@@ -84,11 +85,16 @@ struct App {
             if (store.find(out) < 0) return;
         }
     }
+    // Abre la pantalla del nombre, lista para escribir; "Aceptar" queda seleccionado.
+    void askName() {
+        snprintf(edit, sizeof edit, "%s", proj.name); editFresh = true; go(S_NAME);
+        for (int i = 0; i < nw; i++) if (wg[i].id == 402) focus = i;
+    }
     void create(int t) {
         char n[NAME_MAX_LEN + 1]; freeName(n, sizeof n);
         const Template& k = kTemplates[t];
         setProject(makeProject(n, k.bpm, k.tonic, k.scale, k.bars), true);
-        go(S_PROJECT); say("Proyecto creado", "Project created");
+        askName(); say("Proyecto creado: escribe su nombre", "Project created: type its name");
     }
     void openProject(int i) {
         Project p;
@@ -108,8 +114,12 @@ struct App {
         if (strcmp(edit, proj.name)) { pushUndo(); snprintf(proj.name, sizeof proj.name, "%s", edit); }
         go(S_PROJECT);
     }
-    void type(char c) { size_t n = strlen(edit); if (n < NAME_MAX_LEN && nameChar(c)) { edit[n] = c; edit[n + 1] = 0; } }
-    void erase() { size_t n = strlen(edit); if (n) edit[n - 1] = 0; }
+    void type(char c) {
+        if (!nameChar(c)) return;
+        if (editFresh) { edit[0] = 0; editFresh = false; }
+        size_t n = strlen(edit); if (n < NAME_MAX_LEN) { edit[n] = c; edit[n + 1] = 0; }
+    }
+    void erase() { editFresh = false; size_t n = strlen(edit); if (n) edit[n - 1] = 0; }
 
     void activate(int id) {
         if (id < 3) { go((Screen)id); return; }
@@ -118,7 +128,7 @@ struct App {
         else if (id == 12) save();
         else if (id == 13) { __atomic_store_n(&aPlaying, !aPlaying, __ATOMIC_RELEASE); }
         else if (id == 14) { Project r; if (store.loadRecovery(&r)) { setProject(r, true); hasRecovery = false; go(S_PROJECT); say("Proyecto recuperado: guárdalo", "Recovered: save it"); } }
-        else if (id == 20) { snprintf(edit, sizeof edit, "%s", proj.name); go(S_NAME); }
+        else if (id == 20) askName();
         else if (id >= 21 && id <= 24) adjust(id, 1);
         else if (id >= 30 && id <= 33) adjust(id, 1);
         else if (id == 34) go(S_CONTROLS);
@@ -296,11 +306,11 @@ struct App {
         for (int i = 0; i < nw; i++) { const Widget& g = wg[i]; if (g.enabled && e.px >= g.x && e.px < g.x + g.w && e.py >= g.y && e.py < g.y + g.h) over = i; }
         if (over >= 0 && (e.pointer || e.click || e.rightClick || e.wheel)) focus = over;
 
-        if (screen == S_NAME && (e.ntyped || e.backspace || e.newKey == 40 || e.newKey == 41)) {
+        if (screen == S_NAME && (e.ntyped || e.backspace || e.newKey == 40 || e.newKey == 88 || e.newKey == 41)) {
             // Con teclado físico, las letras escriben en vez de activar atajos.
             for (int i = 0; i < e.ntyped; i++) type(e.typed[i]);
             if (e.backspace) erase();
-            if (e.newKey == 40) rename(); else if (e.newKey == 41) go(S_PROJECT);
+            if (e.newKey == 40 || e.newKey == 88) rename(); else if (e.newKey == 41) go(S_PROJECT);
             build(); return;
         }
         int id = nw ? wg[focus].id : -1; bool adj = nw && wg[focus].adjust;
@@ -353,7 +363,9 @@ struct App {
                           : screen == S_CONTROLS ? tr("Controles (mando | teclado)", "Controls (controller | keyboard)") : screen == S_NAME ? tr("Nombre del proyecto", "Project name") : 0;
         if (title) c.text(60, 110, title, ACC, 2);
         if (screen == S_OPEN && !store.count) c.text(60, 220, tr("Aún no hay proyectos guardados. Pulsa Volver.", "No saved projects yet. Press Back."), DIM);
-        if (screen == S_NAME) { c.rect(360, 230, 1184, 84, PANEL); snprintf(s, sizeof s, "%s_", edit); c.text(384, 244, s, FG, 2); }
+        if (screen == S_NAME) { c.rect(360, 230, 1184, 84, PANEL); snprintf(s, sizeof s, "%s_", edit); c.text(384, 244, s, editFresh ? DIM : FG, 2);
+            c.text(360, 180, tr("Escribe con el teclado y pulsa Enter, o usa el ratón o el mando", "Type on the keyboard and press Enter, or use mouse or controller"), DIM);
+        }
         if (screen == S_CONFIRM) {
             c.rect(420, 360, 1080, 320, PANEL);
             const char* q = confirmKind == CONFIRM_DELETE ? tr("¿Borrar este proyecto? No se puede deshacer.", "Delete this project? This cannot be undone.")

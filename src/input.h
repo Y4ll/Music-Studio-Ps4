@@ -41,7 +41,7 @@ struct Events {
 struct Input {
     Binding bind[A_COUNT];
     RawInput prev; float held[A_COUNT] = {0}; float optionsHeld = 0; bool optionsFired = false;
-    float px = 960, py = 540, pointerAge = 99; int sensitivity = 5, device = 0;
+    float px = 960, py = 540, pointerAge = 0; int sensitivity = 5, device = 1;
     Input() { defaultBindings(bind); }
 
     static bool hasKey(const RawInput& r, int k) { for (int i = 0; i < r.nkeys && i < 8; i++) if (r.keys[i] == k) return true; return false; }
@@ -94,7 +94,8 @@ struct Input {
             char c = 0;
             if (k >= 4 && k <= 29) c = (char)(((r.mods & 0x22) ? 'A' : 'a') + k - 4);
             else if (k >= 30 && k <= 38) c = (char)('1' + k - 30);
-            else if (k == 39) c = '0';
+            else if (k == 39 || k == 98) c = '0';
+            else if (k >= 89 && k <= 97) c = (char)('1' + k - 89); // teclado numérico
             else if (k == 44) c = ' ';
             else if (k == 45) c = (r.mods & 0x22) ? '_' : '-';
             else if (k == 42) e.backspace = true;

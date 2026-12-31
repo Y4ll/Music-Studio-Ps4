@@ -25,7 +25,8 @@ int main() {
 
     // Mando: plantilla Trap, ajustar BPM, deshacer, guardar manteniendo OPTIONS.
     focusId(10); pad(PAD_CROSS); assert(app.screen == S_TEMPLATES);
-    pad(PAD_DOWN); pad(PAD_CROSS); assert(app.screen == S_PROJECT && app.proj.bpm == 140 && app.dirty);
+    pad(PAD_DOWN); pad(PAD_CROSS); assert(app.screen == S_NAME && app.proj.bpm == 140 && app.dirty);
+    pad(PAD_CROSS); assert(app.screen == S_PROJECT && !strcmp(app.proj.name, "Proyecto 1")); // X acepta sin escribir
     focusId(21); pad(PAD_RIGHT); pad(PAD_R2); assert(app.proj.bpm == 146);
     key(29, 1); assert(app.proj.bpm == 141); key(28, 1); assert(app.proj.bpm == 146);
     { RawInput r; r.pad = PAD_OPTIONS; for (int i = 0; i < 60; i++) frame(r); idle(); }
@@ -40,6 +41,13 @@ int main() {
     shot("build/nombre.ppm");
     key(40); assert(app.screen == S_PROJECT && !strcmp(app.proj.name, "Trap"));
     key(22, 1); assert(app.store.count == 2 && !app.dirty);
+
+    // Crear y nombrar solo con teclado: escribir sustituye el nombre propuesto.
+    { static App b; assert(!system("rm -rf build/kb && mkdir -p build/kb")); b.init("build/kb"); assert(b.device == 1);
+      b.create(0); assert(b.screen == S_NAME);
+      RawInput r; r.nkeys = 1; r.keys[0] = 4; b.update(r, DT); b.update(RawInput(), DT); assert(!strcmp(b.edit, "a"));
+      r.keys[0] = 89; b.update(r, DT); b.update(RawInput(), DT);
+      r.keys[0] = 40; b.update(r, DT); assert(b.screen == S_PROJECT && !strcmp(b.proj.name, "a1")); }
 
     // Persistencia: otra instancia abre el último proyecto.
     { static App b; b.init("build/data"); assert(!strcmp(b.proj.name, "Trap") && b.proj.bpm == 146); }
