@@ -1,6 +1,6 @@
 # Music Studio PS4
 
-Estudio musical homebrew para PS4 (OpenOrbis). En desarrollo por fases; estamos en la **Fase 8** (ritmos, melodías, playlist, mixer y grabación de voz).
+Estudio musical homebrew para PS4 (OpenOrbis). En desarrollo por fases; estamos en la **Fase 9** (ritmos, melodías, playlist, mixer, grabación y afinador).
 
 ## Compilar
 Cada push a `main` genera el PKG en **Actions > Compilar PKG**.
@@ -37,6 +37,10 @@ Triángulo / T corta. 8 carriles, marcadores, bucle y automatización de volumen
 Mixer: 9 canales y master, 4 efectos por canal, envíos de reverb y delay. El nombre del canal abre sus efectos.
 Vocal Studio: "Desde" elige el compás, GRABAR arranca la canción cuando el micrófono está listo.
 Si la voz queda atrasada o adelantada, ajusta "Latencia". Usa audífonos con el monitor.
+
+### Afinador
+En Vocal Studio, elige una toma y abre AFINADOR. Elige modo (Natural o Hard), tonalidad y escala y pulsa AFINAR TOMA.
+Se crea una toma nueva y la original se conserva. Funciona sobre grabaciones, no en directo.
 
 ## Datos
 Todo se guarda en `/data/musicstudio/`. Cada proyecto es `projects/<nombre>.msproj/project.json`

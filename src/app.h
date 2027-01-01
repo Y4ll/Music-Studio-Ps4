@@ -4,8 +4,9 @@
 #include <stdlib.h>
 #include "core.h"
 #include "project.h"
+#include "tune.h"
 
-enum Screen { S_HOME, S_PROJECT, S_SETTINGS, S_OPEN, S_TEMPLATES, S_CONTROLS, S_NAME, S_CONFIRM, S_BEAT, S_PADS, S_PIANO, S_SOUND, S_PLAY, S_MIX, S_FX, S_VOCAL };
+enum Screen { S_HOME, S_PROJECT, S_SETTINGS, S_OPEN, S_TEMPLATES, S_CONTROLS, S_NAME, S_CONFIRM, S_BEAT, S_PADS, S_PIANO, S_SOUND, S_PLAY, S_MIX, S_FX, S_VOCAL, S_TUNE };
 struct Widget { int x, y, w, h, id, group; bool enabled; int adjust; // 1: flechas y L2/R2; 2: solo L2/R2, clic y rueda
     char label[64], value[64]; };
 struct Template { const char* es; const char* en; int bpm, tonic, scale, bars; };
@@ -38,6 +39,8 @@ struct App {
     int selTake = 0, waveStep = 0, recBar = 0, vtrack = 0, latency = 40;
     int plStep = 0, plLane = 0, plView = 0, plZoom = 0, plSnap = 0, brush = 0, brushPart = 0, autoCh = 0, selCh = 0, fader = -1, nameTarget = 0;
     Clip clipboard = {}; bool hasClip = false;
+    // Afinador: análisis de la toma elegida.
+    float* anF0 = 0; float* anOut = 0; uint32_t anOffset = 0, anLen = 0; int anRange = 0, tuneSource = 0, tuneCursor = 0, tuneWait = 0, tuneJob = 0;
     // Compartido con el hilo de audio (accesos atómicos).
     int aPlaying = 0, aBpm = 120, aVolume = 8, aBeat = 0;
     double aPos = 0; float aEnv = 0, aPhase = 0, aFreq = 880;
@@ -194,6 +197,7 @@ struct App {
         else if (id == 11) go(S_OPEN);
         else if (id == 12) save();
         else if (id == 13) setMode(aPlaying ? 0 : 1);
+        else if (id >= 3000) tuneActivate(id);
         else if (id >= 2000) studioActivate(id);
         else if (id == 60) go(S_BEAT);
         else if (id == 62) openPlaylist();
@@ -255,7 +259,8 @@ struct App {
         if (id == 708) proj.vol[track] = (uint8_t)clampi(proj.vol[track] + d, 0, 10);
         if (id == 709) proj.pan[track] = (int8_t)clampi(proj.pan[track] + d, -10, 10);
         adjustPiano(id, d);
-        if (id >= 2000) studioAdjust(id, d);
+        if (id >= 2000 && id < 3000) studioAdjust(id, d);
+        if (id >= 3000) tuneAdjust(id, d);
         if (memcmp(&before, &proj, sizeof proj)) { Project after = proj; proj = before; pushUndo(); proj = after; }
         if (id >= 30 && id <= 33) {
             if (id == 30) cfg.lang = !cfg.lang;
@@ -335,6 +340,7 @@ struct App {
     }
 #include "piano_ui.h"
 #include "studio_ui.h"
+#include "tune_ui.h"
 
     void build() {
         nw = 0;
@@ -347,6 +353,7 @@ struct App {
         if (screen == S_MIX) buildMixer();
         if (screen == S_FX) buildFx();
         if (screen == S_VOCAL) buildVocal();
+        if (screen == S_TUNE) buildTune();
         const char* tabs[3] = {tr("Inicio", "Home"), tr("Proyecto", "Project"), tr("Configuración", "Settings")};
         if (screen <= S_SETTINGS) for (int i = 0; i < 3; i++) add(60 + i * 330, 100, 310, 56, i, 0, tabs[i]);
         if (screen == S_HOME) {
@@ -434,7 +441,7 @@ struct App {
         const RawInput before = input.prev;
         Events e = input.update(raw, dt);
         for (float& f : flash) if (f > 0) f -= dt;
-        updateVoice();
+        updateVoice(); updateTune();
         if (__atomic_load_n(&engine.ended, __ATOMIC_ACQUIRE)) { __atomic_store_n(&engine.ended, 0, __ATOMIC_RELEASE); if (aPlaying == 3) setMode(0); }
         px = e.px; py = e.py; showPointer = input.pointerAge < 4; device = e.device;
         if (toastT > 0) toastT -= dt;
@@ -470,6 +477,7 @@ struct App {
         }
         if (screen == S_PIANO && pianoInput(raw, before, e, over)) { build(); return; }
         if ((screen == S_PLAY || screen == S_MIX || screen == S_VOCAL) && studioInput(raw, before, e, over)) { build(); return; }
+        if (screen == S_TUNE && tuneInput(raw, e, over)) { build(); return; }
         int id = nw ? wg[focus].id : -1; int adj = nw ? wg[focus].adjust : 0;
         if (e.act[A_UP]) move(0, -1);
         else if (e.act[A_DOWN]) move(0, 1);
@@ -483,7 +491,7 @@ struct App {
         else if (e.act[A_DELETE]) contextual(id);
         else if (e.act[A_DEC] || e.act[A_INC]) { if (adj) adjust(id, (e.act[A_INC] ? 1 : -1) * (id == 21 ? 5 : 1)); }
         else if (e.act[A_BACK]) {
-            if (screen == S_NAME) go(nameTarget ? S_FX : S_PROJECT); else if (screen == S_FX) go(S_MIX); else if (screen == S_CONTROLS) go(S_SETTINGS);
+            if (screen == S_NAME) go(nameTarget ? S_FX : S_PROJECT); else if (screen == S_FX) go(S_MIX); else if (screen == S_TUNE) go(S_VOCAL); else if (screen == S_CONTROLS) go(S_SETTINGS);
             else if (screen == S_CONFIRM) go(back); else if (screen == S_SOUND) openPiano(); else go(S_HOME);
         }
         else if (e.act[A_MENU]) go(S_HOME);
@@ -493,7 +501,7 @@ struct App {
         else if ((e.act[A_TAB_PREV] || e.act[A_TAB_NEXT]) && screen <= S_SETTINGS) go((Screen)((screen + (e.act[A_TAB_NEXT] ? 1 : 2)) % 3));
         else if (e.act[A_PLAY]) {
             if (screen == S_BEAT || screen == S_PIANO || screen == S_SOUND) togglePattern();
-            else if (screen == S_PLAY || screen == S_MIX || screen == S_FX || screen == S_VOCAL) activate(2152);
+            else if (screen == S_PLAY || screen == S_MIX || screen == S_FX || screen == S_VOCAL || screen == S_TUNE) activate(2152);
             else activate(13);
         }
         else if (e.act[A_SAVE]) save();
@@ -560,7 +568,7 @@ struct App {
         const char* title = screen == S_TEMPLATES ? tr("Elige una plantilla", "Choose a template") : screen == S_OPEN ? tr("Abrir proyecto", "Open project")
                           : screen == S_CONTROLS ? tr("Controles (mando | teclado)", "Controls (controller | keyboard)") : screen == S_NAME ? tr("Nombre del proyecto", "Project name")
                           : screen == S_BEAT ? "Beat Maker" : screen == S_PADS ? tr("Modo pads", "Pad mode")
-                          : screen == S_PLAY ? "Playlist" : screen == S_MIX ? "Mixer" : screen == S_VOCAL ? "Vocal Studio" : screen == S_FX ? proj.song.ch[selCh].name
+                          : screen == S_TUNE ? tr("Afinador", "Pitch correction") : screen == S_PLAY ? "Playlist" : screen == S_MIX ? "Mixer" : screen == S_VOCAL ? "Vocal Studio" : screen == S_FX ? proj.song.ch[selCh].name
                           : screen == S_PIANO ? "Piano Roll" : screen == S_SOUND ? tr("Sonido del instrumento", "Instrument sound") : 0;
         if (title) c.text(60, 110, title, ACC, 2);
         if (screen == S_OPEN && !store.count) c.text(60, 220, tr("Aún no hay proyectos guardados. Pulsa Volver.", "No saved projects yet. Press Back."), DIM);
@@ -592,6 +600,7 @@ struct App {
             bool f = i == focus && screen != S_PADS;
             if (screen == S_PIANO && g.id == 1000) { drawPiano(c, g, ACC, f); continue; }
             if ((screen == S_PLAY && g.id == 2000) || (screen == S_MIX && g.id >= 2120 && g.id < 2130) || (screen == S_VOCAL && g.id == 2550)) { drawStudio(c, g, f); continue; }
+            if (screen == S_TUNE && g.id == 3000) { drawTune(c, g, ACC, f); continue; }
             if (f) c.rect(g.x - 4, g.y - 4, g.w + 8, g.h + 8, screen == S_BEAT ? 0xFFFFC857 : ACC);
             if (screen == S_BEAT && g.id >= 800) { drawStep(c, g, ACC); continue; }
             if (screen == S_PADS && g.id >= 900 && g.id < 900 + DRUMS) {
@@ -615,7 +624,8 @@ struct App {
             for (int i = 0; i < 4; i++) c.rect(1420 + i * 44, 44, 30, 30, beat && (beat - 1) % 4 == i ? ACC : BTN);
         }
         if (toastT > 0) { c.rect(60, 966, 1800, 50, PANEL); c.text(80, 977, toast, ACC); }
-        if (screen >= S_PLAY) studioHint(c, DIM);
+        if (screen == S_TUNE) c.text(60, 1032, tr("Gris: lo cantado. Color: afinado. L2/R2 o - / = ajustan. Círculo/Esc volver.", "Grey: sung. Colour: tuned. L2/R2 or - / = adjust. Circle/Esc back."), DIM);
+        else if (screen >= S_PLAY) studioHint(c, DIM);
         else if (screen == S_PIANO) pianoHint(c, DIM);
         else if (screen == S_BEAT) c.text(60, 1032, device == 0 ? tr("X poner/acento/quitar  Cuadrado borrar  Triángulo pads  L1/R1 página  L2/R2 ajustar  R3 tocar",
                                                               "X add/accent/remove  Square erase  Triangle pads  L1/R1 page  L2/R2 adjust  R3 play")

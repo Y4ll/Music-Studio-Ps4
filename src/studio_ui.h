@@ -12,7 +12,7 @@ void initPool() {
 void path(char* out, size_t cap, const char* leaf) const { store.path(out, cap, leaf); }
 // Carga los archivos de audio que usa el proyecto.
 void loadTakes() {
-    nfiles = 0; poolUsed = 0; selTake = 0; int missing = 0;
+    anLen = 0; nfiles = 0; poolUsed = 0; selTake = 0; int missing = 0;
     for (int i = 0; i < proj.song.ntakes; i++) {
         uint32_t id = proj.song.take[i].file;
         if (!pool || poolFind(id) >= 0 || nfiles == 64) continue;
@@ -285,11 +285,13 @@ void buildVocal() {
     add(850, 170, 260, 62, 2503, 1, "Monitor", monitorOn ? tr("Sí", "On") : "No");
     snprintf(v, sizeof v, "%d ms", latency); add(1120, 170, 320, 62, 2504, 1, tr("Latencia", "Latency"), v, true, 2);
     add(1450, 170, 200, 62, 2505, 1, tr("Efectos", "Effects"));
+    add(60, 850, 420, 62, 2507, 5, tr("AFINADOR", "TUNER"), "", s.ntakes > 0);
     add(1660, 170, 200, 62, 2506, 1, aPlaying ? tr("Detener", "Stop") : tr("Tocar", "Play"));
     if (selTake >= s.ntakes) selTake = 0;
     int first = selTake / 8 * 8;
     for (int i = first; i < s.ntakes && i < first + 8; i++) {
         char l[32]; snprintf(l, sizeof l, "%s%s %d", i == selTake ? "> " : "", tr("Toma", "Take"), i + 1);
+        if (s.take[i].pad[0]) strncat(l, tr(" (af.)", " (tuned)"), sizeof l - strlen(l) - 1);
         snprintf(v, sizeof v, "%.1f s", s.take[i].len / 48000.0); add(60, 300 + (i - first) * 64, 420, 56, 2600 + i, 2, l, v);
     }
     bool has = s.ntakes > 0;
@@ -328,6 +330,7 @@ void studioActivate(int id) {
     else if (id == 2500) { if (recording_voice) stopRec(); else startRec(); }
     else if (id == 2503) monitorOn = !monitorOn, clearMicError(), say(monitorOn ? "Usa audífonos para evitar acoples" : "Monitor apagado", monitorOn ? "Use headphones to avoid feedback" : "Monitor off");
     else if (id == 2505) { selCh = 5 + vtrack; go(S_FX); }
+    else if (id == 2507) openTune();
     else if (id == 2510) { if (s.ntakes) engine.listen(selTake); }
     else if (id >= 2511 && id <= 2513) editTake(id - 2511);
     else if (id == 2515) normalizeTake();

@@ -21,6 +21,9 @@ struct Clip { uint16_t start, len, offset; uint8_t lane, kind, src, part; };
 // Una toma es un trozo (en muestras) de un archivo de audio; cortar no destruye el original.
 struct Take { uint32_t file, start, len; uint8_t gain, pad[3]; };
 
+// Afinador. mode 0 natural, 1 hard; speed*2 = milisegundos; range 0-3.
+struct TuneParams { uint8_t mode, speed, humanize, flex, amount, range; int8_t shift; };
+
 struct Song {
     Channel ch[STRIPS];
     Clip clip[CLIPS]; int nclips;
@@ -28,6 +31,7 @@ struct Song {
     uint8_t marker[MAXBARS / 8];
     uint8_t autom[CHANNELS][MAXBARS]; // 0 sin dato; si no, volumen + 1
     int loop;
+    TuneParams tune;
 };
 
 inline void defaultSong(Song& s) {
@@ -35,4 +39,5 @@ inline void defaultSong(Song& s) {
     static const char* names[STRIPS] = {"Batería", "Inst 1", "Inst 2", "Inst 3", "Inst 4", "Voz 1", "Voz 2", "Voz 3", "Voz 4", "Master"};
     for (int i = 0; i < STRIPS; i++) { strncpy(s.ch[i].name, names[i], 12); s.ch[i].vol = 80; s.ch[i].color = (uint8_t)(i == 0 ? 0 : i < 5 ? 1 : i < 9 ? 2 : 3); }
     s.loop = 1;
+    s.tune = TuneParams{0, 30, 50, 40, 85, 3, 0};
 }

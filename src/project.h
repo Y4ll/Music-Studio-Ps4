@@ -95,6 +95,8 @@ inline void sanitizeSong(Song& s) {
         c.sendRev = (uint8_t)clampi(c.sendRev, 0, 10); c.sendDly = (uint8_t)clampi(c.sendDly, 0, 10);
         for (Fx& f : c.fx) { if (f.type >= FX_TYPES) f.type = 0; if (f.a > 100) f.a = 100; if (f.b > 100) f.b = 100; if (f.c > 100) f.c = 100; }
     }
+    TuneParams& t = s.tune; t.mode &= 1; t.range &= 3; t.shift = (int8_t)clampi(t.shift, -12, 12);
+    uint8_t* v[4] = {&t.speed, &t.humanize, &t.flex, &t.amount}; for (uint8_t* x : v) if (*x > 100) *x = 100;
     s.ntakes = clampi(s.ntakes, 0, TAKES); s.nclips = clampi(s.nclips, 0, CLIPS);
     for (int i = 0; i < s.nclips; i++) {
         Clip& c = s.clip[i]; c.lane &= 7; c.kind &= 1;
@@ -129,6 +131,7 @@ inline void projectToJson(const Project& p, char* out, size_t cap) {
     n += hexBlock(out + n, cap - n, "takes", p.song.take, sizeof(Take) * p.song.ntakes);
     n += hexBlock(out + n, cap - n, "marks", p.song.marker, sizeof p.song.marker);
     n += hexBlock(out + n, cap - n, "auto", p.song.autom, sizeof p.song.autom);
+    n += hexBlock(out + n, cap - n, "tune", &p.song.tune, sizeof p.song.tune);
     snprintf(out + n, cap - n, ",\"loop\":%d}\n", p.song.loop);
 }
 inline bool projectFromJson(const char* j, Project* out) {
@@ -185,6 +188,7 @@ inline bool projectFromJson(const char* j, Project* out) {
     sg.ntakes = (int)(readHex(j, "takes", sg.take, sizeof sg.take) / sizeof(Take));
     readHex(j, "marks", sg.marker, sizeof sg.marker); readHex(j, "auto", sg.autom, sizeof sg.autom);
     sg.loop = jsonInt(j, "loop", 1, 0, 1);
+    readHex(j, "tune", &sg.tune, sizeof sg.tune);
     sanitizeSong(sg);
     *out = p; return true;
 }

@@ -250,6 +250,41 @@ int main() {
     app.save(); { static App b; b.init("build/data"); assert(b.proj.song.ntakes == 2 && b.proj.song.nclips == 4 && !memcmp(&b.proj.song, &app.proj.song, sizeof(Song)));
       AudioTake t = b.resolve(b.proj.song.take[0]); assert(t.len == 48000 && abs(b.pool[t.offset + 100]) > 0); }
 
+    // Afinador: un tono desafinado (225 Hz) debe quedar en La3 (220 Hz) en Do mayor.
+    { static int16_t in[96000], out[96000]; static float f0[400], cur[400];
+      auto gen = [&](double hz) { double ph = 0; for (int i = 0; i < 96000; i++) { ph += hz / 48000; ph -= (int)ph; in[i] = (int16_t)(6000 * (sin(6.2831853 * ph) + 0.5 * sin(12.566370 * ph) + 0.3 * sin(18.849556 * ph))); } };
+      auto measure = [&](const int16_t* x) { float s = 0; int n = 0; for (long at = 24000; at < 72000; at += 2400) { float h = detectPitch(x, 96000, at, 3); if (h > 0) { s += h; n++; } } return n ? s / n : 0; };
+      static const double hzs[4] = {90.0, 225.0, 480.0, 850.0}; for (double hz : hzs) { gen(hz); assert(fabs(measure(in) - hz) < hz * 0.006); }
+      gen(225); analyzePitch(in, 96000, 3, f0); int m = tuneFrames(96000);
+      TuneParams hard = {1, 0, 0, 0, 100, 3, 0}; tuneCurve(f0, m, hard, 0, 0, cur); assert(psola(in, 96000, f0, cur, out));
+      float got = measure(out); printf("afinador: 225.0 -> %.2f Hz\n", got); assert(fabsf(got - 220) < 1.2f);
+      assert(peakOf(out + 24000, 48000) > peakOf(in + 24000, 48000) * 0.7 && peakOf(out, 96000) < peakOf(in, 96000) * 1.3);
+      hard.shift = 12; tuneCurve(f0, m, hard, 0, 0, cur); assert(psola(in, 96000, f0, cur, out)); got = measure(out); assert(fabsf(got - 440) < 4);
+      hard.shift = -12; tuneCurve(f0, m, hard, 0, 0, cur); assert(psola(in, 96000, f0, cur, out)); got = measure(out); assert(fabsf(got - 110) < 1.5f);
+      TuneParams off = {0, 0, 0, 0, 0, 3, 0}; tuneCurve(f0, m, off, 0, 0, cur); assert(psola(in, 96000, f0, cur, out)); assert(fabsf(measure(out) - 225) < 1.2f);
+      // Ruido y silencio no se consideran voz y pasan casi sin cambios.
+      uint32_t seed = 7; for (int i = 0; i < 96000; i++) { seed = seed * 1664525u + 1013904223u; in[i] = (int16_t)((int)(seed >> 18) - 8192); }
+      analyzePitch(in, 96000, 3, f0); int voiced = 0; for (int i = 0; i < m; i++) voiced += f0[i] > 0; assert(voiced < m / 20);
+      tuneCurve(f0, m, hard, 0, 0, cur); assert(psola(in, 96000, f0, cur, out));
+      double err = 0, ref = 0; for (int i = 1000; i < 95000; i++) { err += (double)(out[i] - in[i]) * (out[i] - in[i]); ref += (double)in[i] * in[i]; } assert(err < ref * 0.1);
+      // Detección de tonalidad con una melodía en Sol mayor.
+      static float mel[1200]; const int notes[12] = {67, 69, 71, 72, 74, 76, 78, 79, 74, 71, 67, 67};
+      for (int i = 0; i < 1200; i++) mel[i] = 440 * powf(2, (notes[i / 100] - 69) / 12.0f);
+      int t = -1, sc = -1; assert(detectKey(mel, 1200, &t, &sc) && t == 7 && sc == 0); }
+
+    // Afinador dentro de la app: crea una toma nueva y conserva la original.
+    { app.create(0); key(40); app.go(S_VOCAL); idle(); app.activate(2500); idle(); app.setMicState(1); idle();
+      static int16_t mic[256]; for (int k = 0; k < 500; k++) { for (int i = 0; i < 256; i++) mic[i] = (int16_t)(8000 * sin((k * 256 + i) * 6.2831853 * 225 / 48000)); app.micCapture(mic, 256, 1, 48000); }
+      app.activate(2500); idle(); Song& sg2 = app.proj.song; assert(sg2.ntakes == 1);
+      app.activate(2507); assert(app.screen == S_TUNE); idle(); idle(); idle(); assert(app.anLen == sg2.take[0].len);
+      app.activate(3002); assert(sg2.tune.mode == 1 && sg2.tune.speed == 0);
+      app.activate(3010); idle(); idle(); idle();
+      assert(sg2.ntakes == 2 && app.selTake == 1 && sg2.take[1].pad[0] == 1 && sg2.clip[0].src == 1);
+      AudioTake a = app.resolve(sg2.take[1]); assert(fabsf(detectPitch(app.pool + a.offset, a.len, 48000, 3) - 220) < 1.5f);
+      app.activate(3003); idle(); idle(); idle();
+      app.tuneCursor = 500; app.toastT = 0; shot("build/tune.ppm");
+      app.doUndo(false); app.doUndo(false); assert(sg2.ntakes == 1 || sg2.clip[0].src == 0); }
+
     app.cfg.lang = 0; app.go(S_HOME); app.toastT = 0; shot("build/inicio2.ppm");
     puts("Pruebas de la interfaz: OK");
 }
