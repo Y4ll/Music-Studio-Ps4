@@ -115,10 +115,10 @@ int main() {
     shot("build/beat.ppm");
 
     // Silencio total con la pista silenciada, y sin recorte con todo sonando a la vez.
-    { static Engine en; EngineState st; for (int d = 0; d < DRUMS; d++) { st.vol[d] = 10; st.mute[d] = 1; st.step[d][0] = 2; }
-      en.publish(st); memset(m, 0, sizeof m); en.render(m, 6000, true, 1); assert(peakOf(m, 12000) == 0);
+    { static Engine en; static EngineState st; for (int d = 0; d < DRUMS; d++) { st.vol[d] = 10; st.mute[d] = 1; st.pat[0].step[d][0] = 2; }
+      en.publish(st); memset(m, 0, sizeof m); en.render(m, 6000, 2, 1); assert(peakOf(m, 12000) == 0);
       for (int d = 0; d < DRUMS; d++) st.mute[d] = 0;
-      en.publish(st); en.render(m, 1, false, 1); memset(m, 0, sizeof m); en.render(m, 6000, true, 1);
+      en.publish(st); en.render(m, 1, 0, 1); memset(m, 0, sizeof m); en.render(m, 6000, 2, 1);
       int pk = peakOf(m, 12000); assert(pk > 20000 && pk <= 32767); }
 
     // Guardado versión 2 y apertura de un proyecto de la versión 1.
@@ -131,7 +131,7 @@ int main() {
     { static Synth sy; for (int i = 0; i < INSTRUMENTS; i++) for (int cut = 0; cut <= 100; cut += 50) {
           Patch pa = presetPatch(i); pa.vol = 10; if (cut != 50) { pa.cut = (uint8_t)cut; pa.res = 100; }
           sy.noteOn(pa, 0, i >= 4 && i <= 6 ? 36 : 60, 127, 72000);
-          float peak = 0; for (int k = 0; k < 48000 * 30 && sy.active(); k++) { float x = sy.next(); assert(x == x && fabsf(x) < 4); if (fabsf(x) > peak) peak = fabsf(x); }
+          float peak = 0; for (int k = 0; k < 48000 * 30 && sy.active(); k++) { float o[4] = {0}; sy.next(o); float x = o[0]; assert(x == x && fabsf(x) < 4); if (fabsf(x) > peak) peak = fabsf(x); }
           assert(!sy.active()); if (cut > 0) assert(peak > 0.02f); } }
 
     // Piano Roll: añadir, mover, alargar, fuerza, borrar, deshacer.
@@ -177,6 +177,78 @@ int main() {
     app.activate(714); assert(app.proj.pat == 1 && !memcmp(&app.proj.pt[0], &app.proj.pt[1], sizeof(Pattern))); app.activate(713);
     app.toastT = 0; shot("build/beat.ppm");
     app.openPads(); shot("build/pads.ppm");
+
+    app.cfg.lang = 0; app.setMode(0);
+
+    // Pads con el ratón (antes sus botones caían en el rango de los pasos).
+    { app.create(0); key(40); app.go(S_BEAT); app.openPads(); idle();
+      auto clickId = [&](int id) { for (int i = 0; i < app.nw; i++) if (app.wg[i].id == id) { moveTo(app.wg[i].x + 20, app.wg[i].y + 20); click(); return; } assert(!"falta"); };
+      clickId(900); assert(app.pattern().step[0][0] == 0 && app.track == 0);
+      clickId(910); assert(app.recording); clickId(910); assert(!app.recording); app.setMode(0);
+      clickId(911); assert(app.screen == S_BEAT); }
+
+    // Playlist: añadir, mover, alargar, cortar, copiar, pegar, borrar y deshacer.
+    app.create(1); key(40); app.go(S_HOME); focusId(62); pad(PAD_CROSS); assert(app.screen == S_PLAY && app.wg[app.focus].id == 2000);
+    Song& sg = app.proj.song;
+    pad(PAD_CROSS); assert(sg.nclips == 1 && sg.clip[0].len == 16 && sg.clip[0].start == 0);
+    pad(PAD_CROSS); pad(PAD_RIGHT); pad(PAD_DOWN); pad(PAD_CROSS); assert(sg.clip[0].start == 16 && sg.clip[0].lane == 1 && app.moving < 0);
+    pad(PAD_R2); assert(sg.clip[0].len == 32);
+    pad(PAD_RIGHT); pad(PAD_TRIANGLE); assert(sg.nclips == 2 && sg.clip[0].len == 16 && sg.clip[1].start == 32 && sg.clip[1].offset == 16);
+    app.activate(2007); app.plStep = 64; app.activate(2008); assert(sg.nclips == 3 && sg.clip[2].start == 64);
+    pad(PAD_SQUARE); assert(sg.nclips == 2); key(29, 1); assert(sg.nclips == 3);
+    app.plStep = 0; app.plLane = 3; app.activate(2011); assert(app.hasMarker(0)); app.plStep = 64; app.activate(2012); assert(app.plStep == 0);
+    { auto at = [&](int step, int lane, uint32_t b) { int x = 200 + step * 1660 / (app.plBars() * 16) + 4, y = 330 + lane * 60 + 30;
+          RawInput r; r.mdx = x - app.input.px; r.mdy = y - app.input.py; r.mbuttons = b; frame(r); };
+      at(0, 5, 0); at(0, 5, 1); at(0, 5, 0); int i = app.clipAt(0, 5); assert(i >= 0);
+      at(4, 5, 1); at(36, 6, 1); at(36, 6, 0); assert(app.clipAt(32, 6) >= 0 && app.clipAt(0, 5) < 0);
+      at(36, 6, 2); at(36, 6, 0); assert(app.clipAt(32, 6) < 0); }
+    app.toastT = 0; shot("build/playlist.ppm");
+
+    // Canción: suena donde hay clips, respeta los huecos y sin bucle termina.
+    app.proj.bpm = 120; sg.loop = 0; app.proj.bars = 6; app.syncAudio(); { static int16_t d[2 * 6000]; for (int i = 0; i < 60; i++) app.audio(d, 6000); } app.toggleSong(); assert(app.aPlaying == 3);
+    static int16_t q[2 * 6000]; auto steps = [&](int n) { int peak = 0; for (int i = 0; i < n; i++) { memset(q, 0, sizeof q); app.audio(q, 6000); int p = peakOf(q, 12000); if (p > peak) peak = p; } return peak; };
+    assert(steps(8) < 100);                 // el compás 1 está vacío
+    assert(steps(16) > 3000);               // el compás 2 tiene el patrón
+    steps(100); idle(); assert(app.aPlaying == 0);
+
+    // Mixer: silenciar, fader con el ratón, envíos y los 12 efectos.
+    app.go(S_MIX); focusId(2130); pad(PAD_CROSS); assert(sg.ch[0].mute); pad(PAD_CROSS); assert(!sg.ch[0].mute);
+    { RawInput r; r.mdx = 146 - app.input.px; r.mdy = 320 - app.input.py; frame(r); r = RawInput(); r.mbuttons = 1; frame(r); r.mdy = 220; frame(r); idle(); assert(sg.ch[0].vol == 50); }
+    focusId(2120); pad(PAD_R2); assert(sg.ch[0].vol == 54);
+    app.toastT = 0; shot("build/mixer.ppm");
+    for (int t = 1; t < FX_TYPES; t++) for (int v = 0; v <= 100; v += 50) {
+        static FxState st; st.reset(t); Fx f = {(uint8_t)t, (uint8_t)v, (uint8_t)v, (uint8_t)v};
+        for (int i = 0; i < 96000; i++) { float l = sinf(i * 0.05f) * 0.8f, r = l; fxProcess(f, st, l, r, 60); assert(l == l && fabsf(l) < 40 && fabsf(r) < 40); } }
+    focusId(2100); pad(PAD_CROSS); assert(app.screen == S_FX);
+    app.activate(2310); app.activate(2310); assert(sg.ch[0].fx[0].type == FX_REVERB);
+    app.adjust(2303, 5); app.adjust(2330, -2); assert(sg.ch[0].sendRev == 5);
+    app.toastT = 0; shot("build/fx.ppm");
+    app.activate(2300); for (int i = 0; i < 20; i++) key(42); key(4); key(40); assert(app.screen == S_FX && !strcmp(sg.ch[0].name, "a"));
+    app.go(S_MIX); app.activate(2150); app.adjust(2120, -20); app.activate(2151); assert(sg.ch[0].vol == 54 && !strcmp(sg.ch[0].name, "a"));
+
+    // Vocal Studio con un micrófono simulado a 16 kHz.
+    app.create(0); key(40); app.go(S_VOCAL); idle();
+    app.activate(2500); idle(); assert(app.recording_voice && app.micWanted() && !app.recStarted);
+    app.setMicState(1); idle(); assert(app.recStarted && app.aPlaying == 3);
+    { static int16_t mic[256]; for (int k = 0; k < 250; k++) { for (int i = 0; i < 256; i++) mic[i] = (int16_t)(8000 * sin((k * 256 + i) * 0.17)); app.micCapture(mic, 256, 1, 16000); } }
+    assert(abs((int)app.recLen - 250 * 256 * 3) < 10);
+    shot("build/rec.ppm");
+    app.activate(2500); idle(); assert(!app.recording_voice && !app.micWanted() && app.aPlaying == 0);
+    Song& vs = app.proj.song; assert(vs.ntakes == 1 && vs.nclips == 1 && vs.clip[0].kind == 1 && vs.take[0].len == 250 * 768 - 40 * 48);
+    app.toastT = 0; shot("build/voz.ppm");
+    app.syncAudio(); app.toggleSong(); assert(steps(4) > 1500); app.toggleSong();
+    focusId(2550); for (int i = 0; i < 8; i++) pad(PAD_RIGHT); assert(app.waveStep == 8);
+    app.activate(2513); assert(vs.ntakes == 2 && vs.nclips == 2 && vs.clip[0].len == 8 && vs.clip[1].start == 8 && vs.take[0].len == 48000);
+    app.selTake = 1; app.waveStep = 4; app.activate(2511); assert(vs.clip[1].start == 12 && vs.take[1].start == 40 * 48 + 48000 + 24000);
+    app.activate(2512 ); app.waveStep = 2; app.activate(2512); assert(vs.take[1].len == 12000 && vs.clip[1].len == 2);
+    app.activate(2515); assert(vs.take[1].gain > 30);
+    app.activate(2517); assert(vs.nclips == 4 && vs.ch[5].pan == -5 && vs.ch[6].pan == 5);
+    app.activate(2518); assert(vs.ntakes == 1 && vs.nclips == 2); app.doUndo(false); assert(vs.ntakes == 2 && vs.nclips == 4);
+    // Micrófono que no abre.
+    app.activate(2500); app.setMicState(2); idle(); assert(!app.recording_voice);
+    // Guardar y volver a abrir conserva la canción y el audio.
+    app.save(); { static App b; b.init("build/data"); assert(b.proj.song.ntakes == 2 && b.proj.song.nclips == 4 && !memcmp(&b.proj.song, &app.proj.song, sizeof(Song)));
+      AudioTake t = b.resolve(b.proj.song.take[0]); assert(t.len == 48000 && abs(b.pool[t.offset + 100]) > 0); }
 
     app.cfg.lang = 0; app.go(S_HOME); app.toastT = 0; shot("build/inicio2.ppm");
     puts("Pruebas de la interfaz: OK");

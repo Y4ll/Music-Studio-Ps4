@@ -1,6 +1,6 @@
 # Music Studio PS4
 
-Estudio musical homebrew para PS4 (OpenOrbis). En desarrollo por fases; estamos en la **Fase 6** (Beat Maker, Piano Roll e instrumentos).
+Estudio musical homebrew para PS4 (OpenOrbis). En desarrollo por fases; estamos en la **Fase 8** (ritmos, melodías, playlist, mixer y grabación de voz).
 
 ## Compilar
 Cada push a `main` genera el PKG en **Actions > Compilar PKG**.
@@ -31,8 +31,15 @@ L1/R1 sube o baja una octava, Triángulo / T cambia la fuerza, Círculo / Esc pa
 Con ratón: clic añade, arrastrar alarga o mueve, clic derecho borra, la rueda desplaza.
 4 pistas de instrumento por patrón, 128 notas por pista. Los 14 timbres son sintetizados.
 
+### Playlist, Mixer y voz
+Playlist: X / Enter / clic añade el patrón o toma elegido en "Añadir"; sobre un clip lo mueve. L2/R2 cambia el largo,
+Triángulo / T corta. 8 carriles, marcadores, bucle y automatización de volumen por compás.
+Mixer: 9 canales y master, 4 efectos por canal, envíos de reverb y delay. El nombre del canal abre sus efectos.
+Vocal Studio: "Desde" elige el compás, GRABAR arranca la canción cuando el micrófono está listo.
+Si la voz queda atrasada o adelantada, ajusta "Latencia". Usa audífonos con el monitor.
+
 ## Datos
 Todo se guarda en `/data/musicstudio/`. Cada proyecto es `projects/<nombre>.msproj/project.json`
-(formato `musicstudio-project`, versión 1).
+(formato `musicstudio-project`, versión 4). Las voces son WAV en `takes/` y la mezcla guardada es `mix.json`.
 
 `sce_module/` y `sce_sys/about/right.sprx` vienen de los ejemplos de OpenOrbis (GPL-3.0).

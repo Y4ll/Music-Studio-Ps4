@@ -103,8 +103,7 @@ struct Synth {
         }
         return x;
     }
-    float next() {
-        float sum = 0;
+    void next(float* out) { // out[4]: una salida por pista
         for (SVoice& s : v) {
             if (!s.on) continue;
             if (s.gate > 0) s.gate--; else if (s.stage != 3) s.stage = 3;
@@ -117,8 +116,7 @@ struct Synth {
             float a1 = 1.0f / (1 + s.g * (s.g + s.k)), a2 = s.g * a1, v3 = in - s.ic2;
             float v1 = a1 * s.ic1 + a2 * v3, v2 = s.ic2 + s.g * v1;
             s.ic1 = 2 * v1 - s.ic1; s.ic2 = 2 * v2 - s.ic2;
-            sum += v2 * s.env * s.amp; s.t += 1.0f / 48000;
+            out[s.track & 3] += v2 * s.env * s.amp; s.t += 1.0f / 48000;
         }
-        return sum;
     }
 };

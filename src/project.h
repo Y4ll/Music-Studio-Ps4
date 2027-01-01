@@ -9,12 +9,13 @@
 
 #define NAME_MAX_LEN 24
 #define PATTERNS 4
-#define JSON_MAX 49152
-struct Pattern { int len; uint8_t step[DRUMS][STEPS]; int count[ITRACKS]; Note note[ITRACKS][NOTES]; }; // 0 vacío, 1 golpe, 2 acento
+#define JSON_MAX 98304
+typedef Pat Pattern; // pasos: 0 vacío, 1 golpe, 2 acento
 struct Project {
     char name[NAME_MAX_LEN + 1]; int bpm, tonic, scale, bars;
     int swing, kit, pat; uint8_t vol[DRUMS], mute[DRUMS], solo[DRUMS]; int8_t pan[DRUMS]; Pattern pt[PATTERNS];
     Patch patch[ITRACKS]; // instrumentos de las 4 pistas melódicas
+    Song song;
 };
 struct Settings { int lang = 0, volume = 8, sensitivity = 5, theme = 0; };
 
@@ -30,6 +31,7 @@ inline Project makeProject(const char* name, int bpm, int tonic, int scale, int 
     for (int i = 0; i < PATTERNS; i++) p.pt[i].len = 16;
     static const int inst[ITRACKS] = {0, 4, 8, 9};
     for (int t = 0; t < ITRACKS; t++) p.patch[t] = presetPatch(inst[t]);
+    defaultSong(p.song);
     return p;
 }
 inline int durationSeconds(const Project& p) { return p.bars * 4 * 60 / p.bpm; }
@@ -75,9 +77,34 @@ inline int jsonInt(const char* j, const char* key, int def, int lo, int hi) {
     const char* p = jsonFind(j, key); return p ? clampi(atoi(p), lo, hi) : def;
 }
 
-// Formato versión 3: añade notas e instrumentos (la 2 añadió la batería). Las versiones anteriores se abren.
+inline size_t hexBlock(char* out, size_t cap, const char* key, const void* data, size_t len) {
+    size_t n = snprintf(out, cap, ",\"%s\":\"", key); const uint8_t* b = (const uint8_t*)data;
+    for (size_t i = 0; i < len && n + 4 < cap; i++) { out[n++] = "0123456789abcdef"[b[i] >> 4]; out[n++] = "0123456789abcdef"[b[i] & 15]; }
+    out[n++] = '"'; out[n] = 0; return n;
+}
+inline size_t readHex(const char* j, const char* key, void* data, size_t cap) {
+    const char* r = jsonFind(j, key); if (!r || *r != '"') return 0;
+    size_t n = 0; int v;
+    for (r++; n < cap && (v = hexByte(r)) >= 0; r += 2) ((uint8_t*)data)[n++] = (uint8_t)v;
+    return n;
+}
+// Un archivo editado a mano no debe poder sacar índices fuera de rango.
+inline void sanitizeSong(Song& s) {
+    for (Channel& c : s.ch) {
+        c.name[12] = 0; c.color &= 7; c.vol = (uint8_t)clampi(c.vol, 0, 100); c.pan = (int8_t)clampi(c.pan, -10, 10); c.gain = (int8_t)clampi(c.gain, -12, 12);
+        c.sendRev = (uint8_t)clampi(c.sendRev, 0, 10); c.sendDly = (uint8_t)clampi(c.sendDly, 0, 10);
+        for (Fx& f : c.fx) { if (f.type >= FX_TYPES) f.type = 0; if (f.a > 100) f.a = 100; if (f.b > 100) f.b = 100; if (f.c > 100) f.c = 100; }
+    }
+    s.ntakes = clampi(s.ntakes, 0, TAKES); s.nclips = clampi(s.nclips, 0, CLIPS);
+    for (int i = 0; i < s.nclips; i++) {
+        Clip& c = s.clip[i]; c.lane &= 7; c.kind &= 1;
+        c.src = (uint8_t)(c.kind ? clampi(c.src, 0, TAKES - 1) : c.src & 3); c.part = (uint8_t)clampi(c.part, 0, c.kind ? 3 : 5);
+    }
+}
+
+// Formato versión 4: añade mezcla, playlist y tomas (3: notas; 2: batería). Esos bloques van en hexadecimal. Las versiones anteriores se abren.
 inline void projectToJson(const Project& p, char* out, size_t cap) {
-    size_t n = snprintf(out, cap, "{\"format\":\"musicstudio-project\",\"version\":3,\"name\":\"%s\",\"bpm\":%d,\"tonic\":%d,\"scale\":%d,\"bars\":%d,\"swing\":%d,\"kit\":%d,\"pat\":%d",
+    size_t n = snprintf(out, cap, "{\"format\":\"musicstudio-project\",\"version\":4,\"name\":\"%s\",\"bpm\":%d,\"tonic\":%d,\"scale\":%d,\"bars\":%d,\"swing\":%d,\"kit\":%d,\"pat\":%d",
                         p.name, p.bpm, p.tonic, p.scale, p.bars, p.swing, p.kit, p.pat);
     for (int d = 0; d < DRUMS; d++)
         n += snprintf(out + n, cap - n, ",\"vol%d\":%d,\"pan%d\":%d,\"mute%d\":%d,\"solo%d\":%d", d, p.vol[d], d, p.pan[d], d, p.mute[d], d, p.solo[d]);
@@ -97,11 +124,16 @@ inline void projectToJson(const Project& p, char* out, size_t cap) {
             n += snprintf(out + n, cap - n, ",\"s%d_%d\":\"%s\"", i, d, row);
         }
     }
-    snprintf(out + n, cap - n, "}\n");
+    n += hexBlock(out + n, cap - n, "mix", p.song.ch, sizeof p.song.ch);
+    n += hexBlock(out + n, cap - n, "clips", p.song.clip, sizeof(Clip) * p.song.nclips);
+    n += hexBlock(out + n, cap - n, "takes", p.song.take, sizeof(Take) * p.song.ntakes);
+    n += hexBlock(out + n, cap - n, "marks", p.song.marker, sizeof p.song.marker);
+    n += hexBlock(out + n, cap - n, "auto", p.song.autom, sizeof p.song.autom);
+    snprintf(out + n, cap - n, ",\"loop\":%d}\n", p.song.loop);
 }
 inline bool projectFromJson(const char* j, Project* out) {
     int ver = jsonInt(j, "version", 0, 0, 99);
-    if (!strstr(j, "\"musicstudio-project\"") || ver < 1 || ver > 3) return false;
+    if (!strstr(j, "\"musicstudio-project\"") || ver < 1 || ver > 4) return false;
     const char* n = jsonFind(j, "name"); if (!n || *n != '"') return false;
     const char* end = strchr(n + 1, '"'); if (!end || end - n - 1 > NAME_MAX_LEN) return false;
     char name[NAME_MAX_LEN + 1] = {0}; memcpy(name, n + 1, end - n - 1);
@@ -147,6 +179,13 @@ inline bool projectFromJson(const char* j, Project* out) {
             for (int k = 0; k < STEPS && r[k + 1] >= '0' && r[k + 1] <= '2'; k++) p.pt[i].step[d][k] = (uint8_t)(r[k + 1] - '0');
         }
     }
+    Song& sg = p.song;
+    readHex(j, "mix", sg.ch, sizeof sg.ch);
+    sg.nclips = (int)(readHex(j, "clips", sg.clip, sizeof sg.clip) / sizeof(Clip));
+    sg.ntakes = (int)(readHex(j, "takes", sg.take, sizeof sg.take) / sizeof(Take));
+    readHex(j, "marks", sg.marker, sizeof sg.marker); readHex(j, "auto", sg.autom, sizeof sg.autom);
+    sg.loop = jsonInt(j, "loop", 1, 0, 1);
+    sanitizeSong(sg);
     *out = p; return true;
 }
 

@@ -23,6 +23,30 @@ static void* audioThread(void*) {
     }
 }
 
+// Micrófono: se abre solo cuando la app lo pide (grabar o monitor) y se cierra al terminar.
+static int gUser = -1;
+static void* micThread(void*) {
+    static int16_t block[2048];
+    for (;;) {
+        if (!app.micWanted()) { sceKernelUsleep(10000); continue; }
+        // Primero 48 kHz estéreo; si no, 16 kHz mono. Puerto general (1) y, si falla, chat de voz (0).
+        int h = -1, channels = 2, rate = 48000;
+        for (int k = 0; k < 2 && h < 0; k++) h = sceAudioInHqOpen(gUser, k ? 0 : 1, 0, 128, 48000, 2);
+        if (h < 0) { channels = 1; rate = 16000; for (int k = 0; k < 2 && h < 0; k++) h = sceAudioInOpen(gUser, k ? 0 : 1, 0, 256, 16000, 0); }
+        if (h < 0) { app.setMicState(2); while (app.micWanted()) sceKernelUsleep(10000); continue; }
+        app.setMicState(1);
+        const int grain = rate == 48000 ? 128 : 256;
+        while (app.micWanted()) {
+            int n = sceAudioInInput(h, block);
+            if (n <= 0) { app.setMicState(2); while (app.micWanted()) sceKernelUsleep(10000); break; }
+            app.micCapture(block, n > grain ? grain : n, channels, rate);
+        }
+        sceAudioInClose(h);
+        if (!app.micWanted()) app.setMicState(0);
+    }
+    return 0;
+}
+
 // ---------- Vídeo: dos buffers lineales dibujados por CPU ----------
 static int gVideo = -1;
 static uint32_t* gFb[2];
@@ -43,7 +67,7 @@ static bool videoInit() {
 }
 
 int main() {
-    int user = -1;
+    int& user = gUser;
     OrbisUserServiceInitializeParams up; up.priority = 700;
     sceUserServiceInitialize(&up);
     sceUserServiceGetInitialUser(&user);
@@ -61,6 +85,7 @@ int main() {
     sceSysmoduleLoadModule((OrbisSysModule)0x0106);
     if (sceKeyboardInit() >= 0) kb = sceKeyboardOpen(user, 0, 0, 0);
 
+    { pthread_t m; if (!pthread_create(&m, 0, micThread, 0)) pthread_detach(m); }
     if (sceAudioOutInit() >= 0) { pthread_t t; if (!pthread_create(&t, 0, audioThread, 0)) pthread_detach(t); }
 
     uint64_t last = sceKernelGetProcessTime();
